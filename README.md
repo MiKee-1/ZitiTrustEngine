@@ -3,7 +3,8 @@
 Thesis lab: an external TrustEngine for OpenZiti in an OT/IT context
 (gateways that poll a Modbus server and write to a historian).
 
-Current state: the full lab the TrustEngine will observe. Two isolated
+Current state: the full lab the TrustEngine will observe, and the part of
+the TrustEngine that reads the logs (`trustengine/`). Two isolated
 networks (`ot`, `it`) bridged only by the Ziti overlay; a synthetic Modbus
 server (`plc`); two gateways, each running `ziti-edge-tunnel`, a polling
 loop and `osqueryd`; a historian reachable only as a Ziti service, guarded
@@ -193,6 +194,30 @@ Events only carry identity ids. Each export of `export_identities.sh` is
 kept in its own file because a `down -v` recreates every identity with a
 new id.
 
+## TrustEngine
+
+`trustengine/` (Python standard library only) is being built in steps. So
+far it reads the log sources and turns them into a single stream of events
+in time order, each attributed to an identity; it takes no decision and
+does not act on OpenZiti yet.
+
+- `collectors.py`: one per source (controller events, controller log,
+  Zeek's `modbus.log` and `conn.log`, osquery), reading only the new lines;
+- `correlator.py`: which identity is behind an IP, by the same rules as
+  `analysis/ip_identity.py`, updated event by event;
+- `normalizer.py`: common format, time order, attribution. Each event is
+  marked as observed (recorded outside the gateway) or declared (osquery);
+- `replay.py`: replays the logs of a run with a simulated clock.
+
+Every line read becomes an event or is counted as discarded, with a reason.
+With `<run>` a directory holding the logs of a run:
+
+```sh
+python3 -m trustengine.replay <run>                       # summary of a run
+python3 -m unittest discover -s trustengine/tests -t .    # unit tests
+python3 -m trustengine.tests.compare_ip_identity <run>    # check against ip_identity.py
+```
+
 ## Logs
 
 All runtime output lands in `logs/` (gitignored):
@@ -201,7 +226,7 @@ All runtime output lands in `logs/` (gitignored):
 |---|---|
 | `logs/controller/events.json` | controller events: logins, sessions, circuits, online/offline (successes only) |
 | `logs/controller/controller.log` | controller process log in JSON: the only place failed logins show up |
-| `logs/zeek/<UTC start time>/` | Zeek logs, one directory per Zeek start (`modbus.log` is the one that matters) |
+| `logs/zeek/<UTC start time>/` | Zeek logs, one directory per Zeek start (`modbus.log` and, for closed connections, `conn.log` are the ones that matter) |
 | `logs/osquery/<gateway>/` | `osqueryd` scheduled query results |
 | `logs/poller/<gateway>/` | one line per polling cycle |
 | `logs/posture/` | `posture_status.sh` exports |
