@@ -17,10 +17,9 @@ controller events, are never copied.
 
 import collections
 import heapq
-import itertools
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
-from trustengine.collectors import Discard
+from trustengine.collectors import Discard, Record
 from trustengine.correlator import Correlator
 from trustengine.events import (AMBIGUOUS, DECLARED, OBSERVED, RESOLVED, UNKNOWN,
                                 Event, parse_time)
@@ -59,7 +58,7 @@ class Normalizer:
         self.delay = delay
         self.correlator = Correlator(names)
         self.waiting = []                      # heap of (ts, arrival, draft, record)
-        self.arrival = itertools.count()       # keeps the reading order when times are equal
+        self.arrivals = 0                      # keeps the reading order when times are equal
         self.open_circuits = set()
         self.last_released = float("-inf")
         self.late = collections.Counter()      # source -> events released out of order
@@ -72,7 +71,11 @@ class Normalizer:
             except Discard as reason:
                 self.discarded[record.source, str(reason)] += 1
             else:
-                heapq.heappush(self.waiting, (draft.ts, next(self.arrival), draft, record))
+                self.arrivals += 1
+                # Only where the record comes from is kept, not its content: the
+                # raw controller events carry session tokens.
+                origin = Record(record.source, record.path, record.line, {})
+                heapq.heappush(self.waiting, (draft.ts, self.arrivals, draft, origin))
 
     def release(self, now):
         """Events that happened up to `delay` seconds before `now`."""
@@ -90,6 +93,31 @@ class Normalizer:
             else:
                 events.append(self.attribute(draft, record))
         return events
+
+    def to_state(self):
+        return {
+            "correlator": self.correlator.to_state(),
+            "waiting": [[ts, n, asdict(d), [r.source, r.path, r.line]]
+                        for ts, n, d, r in self.waiting],
+            "arrivals": self.arrivals,
+            "open_circuits": sorted(self.open_circuits),
+            # None before the first release: JSON has no infinity.
+            "last_released": None if self.last_released == float("-inf") else self.last_released,
+            "late": dict(self.late),
+            "discarded": [[source, reason, n] for (source, reason), n in self.discarded.items()],
+        }
+
+    def from_state(self, state):
+        self.correlator.from_state(state["correlator"])
+        # A list in the saved order is still a valid heap.
+        self.waiting = [(ts, n, Draft(**d), Record(*r, {})) for ts, n, d, r in state["waiting"]]
+        self.arrivals = state["arrivals"]
+        self.open_circuits = set(state["open_circuits"])
+        last = state["last_released"]
+        self.last_released = float("-inf") if last is None else last
+        self.late = collections.Counter(state["late"])
+        self.discarded = collections.Counter(
+            {(source, reason): n for source, reason, n in state["discarded"]})
 
     def update_state(self, draft):
         """What this event changes in the IP/identity bindings and open circuits."""
