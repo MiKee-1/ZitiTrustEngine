@@ -25,13 +25,23 @@ from trustengine.normalizer import DEFAULT_DELAY, Normalizer
 DEFAULT_INTERVAL = 10.0   # seconds between two polling cycles
 
 
-def load_names(run_dir):
-    """Identity id -> name, from the exports made during the run."""
-    names = {}
+def load_identities(run_dir):
+    """Identity id -> {"name", "roles", "admin"}, from the exports made during the run.
+
+    They stand in for the Management API, which will give the same fields live.
+    """
+    identities = {}
     for path in sorted(Path(run_dir).glob("identities/*.json")):
         with open(path) as f:
-            names.update({i["id"]: i["name"] for i in json.load(f)["data"]})
-    return names
+            for i in json.load(f)["data"]:
+                identities[i["id"]] = {"name": i["name"], "roles": i.get("roleAttributes") or [],
+                                       "admin": bool(i.get("isAdmin"))}
+    return identities
+
+
+def load_names(run_dir):
+    """Identity id -> name."""
+    return {i: v["name"] for i, v in load_identities(run_dir).items()}
 
 
 class Replay:
