@@ -15,8 +15,10 @@ Facts:
   cloned_identity           two or more IPs of one identity active together
   sends_without_reads       circuits from an IP that has stopped reading Modbus
   rhythm                    more Modbus reads or circuits than expected
-  second_modbus_connection  two Modbus connections open from the same IP
+  second_modbus_connection  two Modbus connections in use together from the same IP
   osquery_missing           osquery snapshots stopped while the identity is active
+  posture_contradiction     posture says the poller runs, osquery shows it does not
+  native_denial             a dial denied by OpenZiti's own posture check
   unattributed_modbus       Modbus from an IP with no identity, or more than one
   login_failed              a failed login that is not known noise
   admin_login_unexpected_network  an admin login from outside the expected networks
@@ -82,16 +84,18 @@ def is_request(event):
 class Detector:
     def __init__(self, config, admins=()):
         self.config = config
-        self.admins = set(admins)            # names of the admin identities
+        self.admins = admins                 # names of the admin identities
         # Everything below is plain dicts and lists, so it can be saved as JSON.
         self.activity = {}       # identity -> ip -> [active since, last activity]
         self.last_read = {}      # ip -> time of its last Modbus read
         self.sending = {}        # identity -> ip -> {"circuits": n, "first": ts}
         # Below, [time, origin] pairs: what a fact needs to point at its log lines.
-        self.ports = {}          # identity -> ip -> port -> its last request
+        self.ports = {}          # identity -> ip -> port -> [first request, last request, origin]
         self.reads = {}          # identity -> reads in the rhythm window
         self.circuits = {}       # identity -> circuits in the rhythm window
         self.osquery = {}        # identity -> its last osquery snapshot
+        self.posture = {}        # identity -> last posture: running, updated, read
+        self.no_poller = {}      # identity -> query -> snapshots in a row without the poller
 
     # --- the cycle ---
 
@@ -129,6 +133,20 @@ class Detector:
 
         if e.type.startswith("osquery_") and who is not None:
             self.osquery[who] = [e.ts, e.origin]
+            self.check_snapshot(e, who)
+            return
+
+        if e.type == "posture_reported" and who is not None:
+            processes = e.details["processes"]
+            self.posture[who] = {"running": any(p["running"] for p in processes),
+                                 "updated": max((p["updated"] for p in processes), default=e.ts),
+                                 "read": e.ts}
+            return
+
+        if e.type == "dial_denied" and who is not None:
+            # Already handled by OpenZiti: only recorded.
+            note("native_denial", who, e, ip=e.ip,
+                 checks=sorted({c["name"] for c in e.details["checks"]}))
             return
 
         if e.type == "modbus_connection_closed":
@@ -145,7 +163,8 @@ class Detector:
             if e.type == "modbus_write":
                 note("modbus_write", who, e, ip=e.ip, func=e.details["func"])
             ports = self.ports.setdefault(who, {}).setdefault(e.ip, {})
-            ports[str(e.details["port"])] = [e.ts, e.origin]
+            port = str(e.details["port"])
+            ports[port] = [ports.get(port, [e.ts])[0], e.ts, e.origin]
             if e.type == "modbus_read":
                 self.last_read[e.ip] = e.ts
                 # Reading again ends any "sending without reading" from this IP.
@@ -197,6 +216,20 @@ class Detector:
             note("sends_without_reads", who, e, ip=e.ip, last_read=self.last_read.get(e.ip),
                  circuits_since=s["circuits"])
 
+    def check_snapshot(self, e, who):
+        """Keeps the snapshots, consecutive per query, that do not show the poller."""
+        cfg = self.config["posture_contradiction"]
+        if e.type == "osquery_processes":
+            shown = any(p["path"] == cfg["process"] for p in e.details.get("processes", []))
+        else:
+            shown = any(s["state"] == "ESTABLISHED" and s["remote_port"] == cfg["modbus_port"]
+                        for s in e.details.get("sockets", []))
+        missing = self.no_poller.setdefault(who, {})
+        if shown:
+            missing.pop(e.type, None)
+        else:
+            missing[e.type] = (missing.get(e.type, []) + [[e.ts, e.origin]])[-MAX_ORIGINS:]
+
     def check_state(self, now):
         """Facts about what has been going on, rather than about a single event."""
         cfg = self.config
@@ -221,16 +254,22 @@ class Detector:
                 finding("rhythm", who, sorted(sum(over.values(), [])), limit=limit,
                         window_s=r["window_s"], **{n: len(i) for n, i in counts.items()})
 
-        # Second connection: more than one port of an IP with requests in the
-        # last `window_s`. A restarted poller closes the old connection first.
+        # Second connection: two ports of an IP in use over the same period, the
+        # older one still sending after the newer one started. Two ports are not
+        # enough: after a poller restart the end of the old connection is only
+        # known about 6 s later, when Zeek writes it in conn.log.
         window = cfg["second_modbus_connection"]["window_s"]
         for who, per_ip in self.ports.items():
             for ip, ports in per_ip.items():
-                for port in [p for p, (last, _) in ports.items() if now - last > window]:
+                for port in [p for p, (_, last, _) in ports.items() if now - last > window]:
                     del ports[port]
-                if len(ports) > 1:
-                    finding("second_modbus_connection", who, list(ports.values()),
-                            ip=ip, ports=sorted(ports, key=int))
+                together = {p for p, (first, last, _) in ports.items()
+                            for q, (first_q, last_q, _) in ports.items()
+                            if p != q and first <= last_q and first_q <= last}
+                if together:
+                    finding("second_modbus_connection", who,
+                            sorted([ports[p][1], ports[p][2]] for p in together),
+                            ip=ip, ports=sorted(together, key=int))
 
         # osquery stopped: counted only once it has been seen (it may start
         # later than the gateway), and only while the identity is active.
@@ -241,11 +280,25 @@ class Detector:
             if active and now - last[0] > after:
                 # Built on the absence of what the gateway declares.
                 finding("osquery_missing", who, [last], trust=DECLARED, after_s=after)
+
+        # Posture against osquery. Only the snapshots between the last change of
+        # the posture and its last reading: the posture was "running" all that
+        # time, so a poller that has just stopped or started is not mistaken
+        # for a contradiction.
+        needed = cfg["posture_contradiction"]["snapshots"]
+        for who, posture in self.posture.items():
+            if not posture["running"]:
+                continue
+            for query, snapshots in self.no_poller.get(who, {}).items():
+                during = [s for s in snapshots if posture["updated"] < s[0] <= posture["read"]]
+                if len(during) >= needed and now - during[-1][0] <= after:
+                    finding("posture_contradiction", who, during, trust=DECLARED, query=query)
         return found
 
     # --- saving and restoring ---
 
-    STATE = ("activity", "last_read", "sending", "ports", "reads", "circuits", "osquery")
+    STATE = ("activity", "last_read", "sending", "ports", "reads", "circuits", "osquery",
+             "posture", "no_poller")
 
     def to_state(self):
         return {name: getattr(self, name) for name in self.STATE}
