@@ -79,6 +79,24 @@ class Collector:
                     self.discarded[str(reason)] += 1
         return records
 
+    def to_state(self):
+        """Where reading got to, to go on from there after a restart."""
+        return {
+            "readers": {str(p.relative_to(self.logs_dir)): {"offset": r.offset, "line": r.line}
+                        for p, r in self.readers.items()},
+            "lines_read": self.lines_read,
+            "discarded": dict(self.discarded),
+        }
+
+    def from_state(self, state):
+        self.readers = {}
+        for name, position in state["readers"].items():
+            reader = LineReader(self.logs_dir / name)
+            reader.offset, reader.line = position["offset"], position["line"]
+            self.readers[self.logs_dir / name] = reader
+        self.lines_read = state["lines_read"]
+        self.discarded = collections.Counter(state["discarded"])
+
     def incomplete_files(self):
         """Files whose last line had no newline yet, so was not read."""
         return [str(p.relative_to(self.logs_dir)) for p, r in self.readers.items() if r.incomplete]
@@ -116,6 +134,15 @@ class ZeekCollector(Collector):
         if len(values) != len(self.fields.get(name, [])):
             raise Discard("wrong number of columns")
         return dict(zip(self.fields[name], values))
+
+    # The column names are read once, at the top of each file: after a restart
+    # the reading goes on from the middle, so they must be saved too.
+    def to_state(self):
+        return {**super().to_state(), "fields": self.fields}
+
+    def from_state(self, state):
+        super().from_state(state)
+        self.fields = state["fields"]
 
 
 def make_collectors(logs_dir):

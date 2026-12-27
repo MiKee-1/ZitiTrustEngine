@@ -1,0 +1,100 @@
+# TrustEngine policy: what the facts mean and what to do about them.
+#
+# The collectors, the normalizer, the detector and the state store are
+# mechanisms and work the same with any policy. Everything that is a choice
+# (which facts are evidence, thresholds, levels, actions) is in this file,
+# read by the evaluator and by the detector at startup.
+#
+# Times are in seconds. Thresholds were chosen from the polling cycle (10 s)
+# and the control runs, not from the attack runs.
+
+# Trust levels, from the most to the least trusted. The action is what the
+# actuator will do on entering the level (not implemented yet).
+[[levels]]
+name = "trusted"
+action = "none"
+
+[[levels]]
+name = "suspect"
+action = "none"
+
+[[levels]]
+name = "quarantine"
+action = "quarantine"      # role #gateway replaced by #quarantine, sessions closed
+
+[[levels]]
+name = "blocked"
+action = "delete"          # identity deleted, sessions closed; back only by a new enrollment
+
+# Which level each kind of evidence leads to (index in the list above).
+[rules]
+soft = 1          # soft signals that do not form combined evidence
+combined = 2      # combined evidence: never more than this
+hard = 2          # one piece of hard evidence is enough
+repeated_hard = 3 # hard evidence that keeps coming while in quarantine
+
+# Identities that get a trust level, by role attribute. The admin is left out
+# on purpose: it logs in from several IPs (our own tools) and quarantining it
+# would also cut out the TrustEngine. Its facts are only alerts.
+[scope]
+roles = ["gateway"]
+
+# What each fact found by the detector is:
+#   hard    hard evidence: a healthy gateway never does this, and only observed
+#           sources show it (a "hard" fact built on declared data is taken as soft)
+#   soft    soft signal: it may have a legitimate cause
+#   alert   shown to the administrator, no change of level
+#   ignore  stored, nothing else
+[facts]
+modbus_write = "hard"
+cloned_identity = "hard"
+sends_without_reads = "hard"
+rhythm = "soft"
+second_modbus_connection = "soft"
+osquery_missing = "soft"
+unattributed_modbus = "alert"            # no identity whose permissions could be revoked
+login_failed = "alert"
+admin_login_unexpected_network = "alert"
+
+[evaluator]
+# Two soft signals of different kinds form combined evidence if both last this
+# many consecutive cycles: a poller restart lasts one or two.
+combined_cycles = 3
+# In quarantine, the level becomes "blocked" when new hard evidence comes in a
+# cycle at least this long after the first cycle with new hard evidence, how
+# long after does not matter. Counted on cycle times; the 60 s only keep a
+# single burst from blocking.
+block_after_s = 60
+# From "suspect" back to "trusted" after this long without soft signals.
+suspect_clear_s = 300
+
+[detector]
+# The admin network: TLS handshake failures from here are our own tools, and
+# admin logins from elsewhere are an alert.
+it_networks = ["10.19.2.0/24"]
+
+[detector.cloned_identity]
+# An IP is in use if it was active (login, Modbus, circuit) in the last 60 s:
+# more than the 20 s gaps at startup, so a slow start is not a gone clone.
+inactivity_s = 60
+
+[detector.sends_without_reads]
+# Circuits from an IP with no Modbus read for at least 30 s (3 cycles), and at
+# least 3 of them: right after a poller stops a few circuits are normal.
+min_s = 30
+min_circuits = 3
+
+[detector.rhythm]
+# Per identity: more than expected x factor reads or circuits in the window.
+window_s = 60
+expected_interval_s = 10
+factor = 1.5
+
+[detector.second_modbus_connection]
+# Ports of the same IP with requests in the window. A restarted poller closes
+# the old connection first.
+window_s = 60
+
+[detector.osquery_missing]
+# Snapshots come every 27-33 s depending on the run: about three missed.
+after_s = 100

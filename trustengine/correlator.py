@@ -40,6 +40,15 @@ class Correlator:
     def service_session(self, session_id, login_id):
         self.service_sessions[session_id] = login_id
 
+    def to_state(self):
+        return {"holders": {ip: sorted(ids) for ip, ids in self.holders.items()},
+                "login_ips": self.login_ips, "service_sessions": self.service_sessions}
+
+    def from_state(self, state):
+        self.holders = {ip: set(ids) for ip, ids in state["holders"].items()}
+        self.login_ips = state["login_ips"]
+        self.service_sessions = state["service_sessions"]
+
     def identities(self, ip):
         """Ids of the identities logged in from this IP: none, one or more."""
         return sorted(self.holders.get(ip, ()))
