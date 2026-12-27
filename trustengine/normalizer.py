@@ -24,7 +24,12 @@ from trustengine.correlator import Correlator
 from trustengine.events import (AMBIGUOUS, DECLARED, OBSERVED, RESOLVED, UNKNOWN,
                                 Event, parse_time)
 
-DEFAULT_DELAY = 2.0   # seconds; to be checked on live logs
+# Seconds. On the live lab every source is on disk within about 1 s, except
+# conn.log, about 6 s after a connection ends: that one is always late.
+DEFAULT_DELAY = 2.0
+# A record dated further ahead than this is discarded: osquery's times are
+# written by the gateway, and a date in the future would wait forever.
+MAX_AHEAD = 60.0
 MODBUS_PORT = "502"
 
 # Messages of the controller's process log about failed logins, which never
@@ -64,10 +69,13 @@ class Normalizer:
         self.late = collections.Counter()      # source -> events released out of order
         self.discarded = collections.Counter() # (source, reason) -> records
 
-    def add(self, records):
+    def add(self, records, now=None):
+        """now: current time, None in replay, where every record is still to come."""
         for record in records:
             try:
                 draft = parse(record)
+                if now is not None and draft.ts > now + MAX_AHEAD:
+                    raise Discard("date in the future")
             except Discard as reason:
                 self.discarded[record.source, str(reason)] += 1
             else:
@@ -76,6 +84,11 @@ class Normalizer:
                 # raw controller events carry session tokens.
                 origin = Record(record.source, record.path, record.line, {})
                 heapq.heappush(self.waiting, (draft.ts, self.arrivals, draft, origin))
+
+    def malformed(self):
+        """source -> records that made no sense: worth a look, unlike the other discards."""
+        return {source: n for (source, reason), n in self.discarded.items()
+                if reason == "malformed record"}
 
     def release(self, now):
         """Events that happened up to `delay` seconds before `now`."""
@@ -141,6 +154,8 @@ class Normalizer:
         ip, details = draft.ip, draft.details
         if ip is None and "session_id" in details:
             ip = self.correlator.session_ip(details["session_id"])
+        elif draft.type == "dial_denied":
+            ip = self.correlator.login_ips.get(details["login_id"])
         if draft.identity_id is not None:
             ids = [draft.identity_id]
         elif draft.gateway is not None:
@@ -167,7 +182,7 @@ class Normalizer:
             identity=self.names.get(identity_id, identity_id),
             identity_id=identity_id,
             ip=ip,
-            origin=f"{record.path}:{record.line}",
+            origin=record.path if record.line is None else f"{record.path}:{record.line}",
             details=details,
         )
 
@@ -269,6 +284,27 @@ def parse_osquery(record):
                  details={"host_identifier": r["hostIdentifier"], key: rows})
 
 
+def parse_management(record):
+    r = record.data
+    if "denial" in r:
+        d = r["denial"]
+        checks = [{"name": c["postureCheckName"], "type": c["postureCheckType"],
+                   "expected": c["expectedValue"], "actual": c["actualValue"]}
+                  for policy in d["policyFailures"] for c in policy["checks"]]
+        # Denied by the controller, but because of what the gateway declared.
+        return Draft(parse_time(d["when"]), "dial_denied", trust=DECLARED,
+                     identity_id=r["identity_id"],
+                     details={"login_id": d["apiSessionId"], "service": d["serviceName"],
+                              "checks": checks})
+    # The fields that are false or empty may be left out of the answer.
+    processes = [{"check_id": p["postureCheckId"], "running": p.get("isRunning", False),
+                  "hash": p.get("binaryHash", ""), "updated": parse_time(p["lastUpdatedAt"])}
+                 for p in r["posture"]["processes"] or []]
+    # The posture as it was when read. "updated" only moves when it changes.
+    return Draft(r["read_at"], "posture_reported", trust=DECLARED,
+                 identity_id=r["identity_id"], details={"processes": processes})
+
+
 def parse(record):
     # osquery's lines are written by the gateway: a compromised one must not be
     # able to stop the TrustEngine with a record that makes no sense.
@@ -287,4 +323,5 @@ PARSERS = {
     "zeek-modbus": parse_zeek_modbus,
     "zeek-conn": parse_zeek_conn,
     "osquery": parse_osquery,
+    "management-api": parse_management,
 }
