@@ -24,17 +24,20 @@ import sqlite3
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS findings (
     id INTEGER PRIMARY KEY,
-    cycle REAL NOT NULL,
+    cycle REAL NOT NULL,        -- first cycle in which it was found
+    last_cycle REAL NOT NULL,   -- last one, without interruptions
+    cycles INTEGER NOT NULL,    -- how many cycles it lasted
     kind TEXT NOT NULL,
     class TEXT NOT NULL,        -- hard, soft, alert or ignore, under the policy in use
     identity TEXT,              -- NULL for facts about an IP with no identity
     first_ts REAL NOT NULL,
     last_ts REAL NOT NULL,
-    count INTEGER NOT NULL,
+    count INTEGER NOT NULL,     -- events behind it, the most in one cycle
     trust TEXT NOT NULL,
-    origins TEXT NOT NULL,      -- JSON list of "file:line"
-    details TEXT NOT NULL       -- JSON object
+    origins TEXT NOT NULL,      -- JSON list of "file:line", from the first cycle
+    details TEXT NOT NULL       -- JSON object, from the last cycle
 );
+CREATE INDEX IF NOT EXISTS findings_last_cycle ON findings (last_cycle);
 CREATE TABLE IF NOT EXISTS decisions (
     id INTEGER PRIMARY KEY,
     cycle REAL NOT NULL,
@@ -58,6 +61,11 @@ CREATE TABLE IF NOT EXISTS checkpoint (
 """
 
 
+def fact_key(kind, cls, identity, trust, details):
+    """What makes two findings of consecutive cycles the same fact going on."""
+    return kind, cls, identity, trust, details.get("ip"), details.get("query")
+
+
 class Store:
     def __init__(self, path):
         self.db = sqlite3.connect(path)
@@ -73,11 +81,7 @@ class Store:
         components: name -> object with to_state().
         """
         with self.db:   # one transaction: all of it or nothing
-            self.db.executemany(
-                "INSERT INTO findings (cycle, kind, class, identity, first_ts, last_ts, count,"
-                " trust, origins, details) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                [(f.cycle, f.kind, classify(f), f.identity, f.first_ts, f.last_ts, f.count,
-                  f.trust, json.dumps(list(f.origins)), json.dumps(f.details)) for f in findings])
+            self.save_findings(findings, classify)
             for d in decisions:
                 self.db.execute(
                     "INSERT INTO decisions (cycle, identity, old_level, new_level, reason, findings)"
@@ -89,6 +93,34 @@ class Store:
             self.db.executemany(
                 "INSERT OR REPLACE INTO checkpoint (component, cycle, state) VALUES (?, ?, ?)",
                 [(name, now, json.dumps(c.to_state())) for name, c in components.items()])
+
+    def save_findings(self, findings, classify):
+        """One row per fact: a fact that goes on from the previous cycle updates its row.
+
+        The detector reports a lasting fact in every cycle; a row for each
+        would grow the file without saying anything new.
+        """
+        [previous] = self.db.execute("SELECT MAX(cycle) FROM checkpoint").fetchone()
+        going_on = {}
+        for row, kind, cls, identity, trust, details in self.db.execute(
+                "SELECT id, kind, class, identity, trust, details FROM findings"
+                " WHERE last_cycle = ?", (previous,)):
+            going_on[fact_key(kind, cls, identity, trust, json.loads(details))] = row
+        for f in findings:
+            cls, details = classify(f), json.dumps(f.details)
+            row = going_on.pop(fact_key(f.kind, cls, f.identity, f.trust, f.details), None)
+            if row is not None:
+                self.db.execute(
+                    "UPDATE findings SET last_cycle = ?, cycles = cycles + 1,"
+                    " last_ts = MAX(last_ts, ?), count = MAX(count, ?), details = ? WHERE id = ?",
+                    (f.cycle, f.last_ts, f.count, details, row))
+            else:
+                self.db.execute(
+                    "INSERT INTO findings (cycle, last_cycle, cycles, kind, class, identity,"
+                    " first_ts, last_ts, count, trust, origins, details)"
+                    " VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (f.cycle, f.cycle, f.kind, cls, f.identity, f.first_ts, f.last_ts, f.count,
+                     f.trust, json.dumps(list(f.origins)), details))
 
     def load_checkpoint(self, components):
         """Restores every component from the last checkpoint.

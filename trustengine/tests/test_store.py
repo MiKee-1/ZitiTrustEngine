@@ -9,11 +9,13 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
-from trustengine.detector import Detector
+from trustengine.detector import Detector, Finding
 from trustengine.engine import Engine
 from trustengine.evaluator import Evaluator, load_policy
+from trustengine.identities import Identities
 from trustengine.store import Store
 
 IDENTITIES = {"id-a": {"name": "gateway-a", "roles": ["gateway"], "admin": False}}
@@ -67,7 +69,7 @@ class Restart(unittest.TestCase):
         logs.joinpath("zeek/run1").mkdir(parents=True)
         logs.joinpath("zeek/run1/modbus.log").write_text(ZEEK_HEADER)
         lines = lab_lines()
-        engine, out = Engine(logs, IDENTITIES, POLICY, store_path), []
+        engine, out = Engine(logs, Identities(IDENTITIES), POLICY, store_path), []
         for now in range(10, 450, 10):
             for second, file, text in lines:
                 if now - 10 < second <= now:
@@ -77,7 +79,7 @@ class Restart(unittest.TestCase):
             if now == restart_after:
                 engine.close()
                 # A new process: nothing in memory.
-                engine = Engine(logs, IDENTITIES, POLICY, store_path)
+                engine = Engine(logs, Identities(IDENTITIES), POLICY, store_path)
                 self.assertEqual(engine.resume(), T0 + now)
         engine.close()
         return out, store_path
@@ -97,6 +99,20 @@ class Restart(unittest.TestCase):
         self.assertEqual([(old, new) for _, _, old, new, _ in store.decisions()], [(0, 2), (2, 3)])
         classes = {row[0] for row in store.db.execute("SELECT class FROM findings")}
         self.assertEqual(classes, {"hard"})
+
+    def test_a_lasting_fact_is_one_row(self):
+        fact = Finding("rhythm", "gateway-a", 10, 5, 9, 10, "observed", ("f:1",), {"reads": 10})
+        path = self.dir / "rows.sqlite"
+        for now in (10, 20, 30, 50, 60):   # at 40 it is not there
+            # A new Store each time: a restart does not split the row.
+            store = Store(path)
+            if now == 50:
+                store.save_cycle(40, [], None, [], {"detector": Detector(POLICY["detector"])})
+            store.save_cycle(now, [replace(fact, cycle=now)], lambda f: "soft", [],
+                             {"detector": Detector(POLICY["detector"])})
+            rows = list(store.db.execute("SELECT cycle, last_cycle, cycles FROM findings"))
+            store.close()
+        self.assertEqual(rows, [(10, 30, 3), (50, 60, 2)])
 
     def test_no_session_token_in_the_store(self):
         _, path = self.live("tokens", restart_after=10)

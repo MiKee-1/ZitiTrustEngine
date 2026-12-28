@@ -37,6 +37,11 @@ class Correlator:
         for holders in self.holders.values():
             holders.discard(identity_id)
 
+    def forget_unknown(self):
+        """Releases the IPs of identities the controller does not have."""
+        for holders in self.holders.values():
+            holders.intersection_update(self.names)
+
     def service_session(self, session_id, login_id):
         self.service_sessions[session_id] = login_id
 

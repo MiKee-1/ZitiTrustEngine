@@ -10,7 +10,7 @@ Each cycle:
 
 No action is taken on OpenZiti yet: the decisions are only recorded.
 
-Run on an archived run, from the repo root:
+trustengine.live runs it on the lab. To run it on an archived run, from the repo root:
 
   python3 -m trustengine.engine <run directory> --state <file.sqlite>
                                 [--policy trustengine/policy.toml] [--interval 10]
@@ -27,38 +27,80 @@ from trustengine.collectors import make_collectors
 from trustengine.detector import Detector
 from trustengine.evaluator import DEFAULT_POLICY, Evaluator, load_policy
 from trustengine.events import format_time
+from trustengine.identities import Identities
 from trustengine.normalizer import DEFAULT_DELAY, Normalizer
 from trustengine.replay import DEFAULT_INTERVAL, load_identities
 from trustengine.store import Store
 
 
+# A stretch of the backlog with no event for this long is skipped: longer than
+# every window of the policy, so nothing in it could change a decision.
+QUIET_S = 600
+
+
 class Engine:
-    def __init__(self, logs_dir, identities, policy, store_path, delay=DEFAULT_DELAY):
-        """identities: id -> {"name", "roles", "admin"}, as the Management API gives them."""
-        names = {i: v["name"] for i, v in identities.items()}
-        roles = {v["name"]: v["roles"] for v in identities.values()}
-        admins = {v["name"] for v in identities.values() if v["admin"]}
+    def __init__(self, logs_dir, identities, policy, store_path, delay=DEFAULT_DELAY,
+                 management=None):
+        """identities: an Identities, kept up to date by `management` if there is one."""
+        self.management = management
         self.collectors = make_collectors(logs_dir)
-        self.normalizer = Normalizer(names, delay)
-        self.detector = Detector(policy["detector"], admins)
-        self.evaluator = Evaluator(policy, roles)
+        self.normalizer = Normalizer(identities.names, delay)
+        self.detector = Detector(policy["detector"], identities.admins)
+        self.evaluator = Evaluator(policy, identities.roles)
         self.store = Store(store_path)
         # Everything that has to survive a restart, by name.
         self.components = {c.source: c for c in self.collectors}
-        self.components |= {"normalizer": self.normalizer, "detector": self.detector,
-                            "evaluator": self.evaluator}
+        if management is not None:
+            self.components[management.source] = management
+        self.components |= {"identities": identities, "normalizer": self.normalizer, "detector": self.detector, "evaluator": self.evaluator}
 
     def resume(self):
         """Restores the last checkpoint; returns its cycle time, or None if there is none."""
         return self.store.load_checkpoint(self.components)
 
-    def read(self):
+    def read(self, now=None):
+        """Reads what is new in every source; now: None in replay."""
         for c in self.collectors:
-            self.normalizer.add(c.poll())
+            self.normalizer.add(c.poll(), now)
+        # After the logs: an identity named in them is then already in the list.
+        if self.management is not None:
+            self.normalizer.add(self.management.poll(now), now)
 
     def cycle(self, now):
         """One polling cycle at time `now`: returns (events, findings, decisions, alerts)."""
         self.read()
+        return self.decide(now)
+
+    def start(self, now):
+        """First start ever: what is already in the logs is history.
+
+        It only says which IP belongs to which identity: an old attack is not
+        something that is happening now.
+        """
+        self.read(now)
+        self.normalizer.release(now)
+        # After a `down -v` the old logs name identities that no longer exist:
+        # still holding their IPs, they would make the new ones ambiguous.
+        self.normalizer.correlator.forget_unknown()
+        self.store.save_cycle(now, [], self.evaluator.classify, [], self.components)
+
+    def advance(self, last, now, interval):
+        """Live: from the cycle at `last` to `now`; yields each cycle's time and result.
+
+        Normally it is one cycle. After a stop, the backlog is gone through one
+        interval at a time, as if the TrustEngine had been running: read all at
+        once, events hours apart would look like they happened together.
+        """
+        self.read(now)
+        while now - last > 1.5 * interval:
+            waiting = self.normalizer.waiting
+            next_event = min(waiting[0][0], now) if waiting else now
+            last = next_event if next_event - last > QUIET_S else last + interval
+            if last < now:
+                yield last, self.decide(last)
+        yield now, self.decide(now)
+
+    def decide(self, now):
         events = self.normalizer.release(now)
         findings = self.detector.cycle(now, events)
         decisions, alerts = self.evaluator.cycle(now, findings)
@@ -111,7 +153,7 @@ def main():
     args.state.parent.mkdir(parents=True, exist_ok=True)
 
     policy = load_policy(args.policy)
-    engine = Engine(args.run_dir, load_identities(args.run_dir), policy, args.state)
+    engine = Engine(args.run_dir, Identities(load_identities(args.run_dir)), policy, args.state)
     n = 0
     for now, (_, _, decisions, alerts) in run_archive(engine, args.interval, args.cycles):
         n += 1
