@@ -55,6 +55,14 @@ class Hard(unittest.TestCase):
         facts = {t: [fact("modbus_write", t)] for t in range(50, 400, 30)}
         self.assertEqual(levels(run(facts, CYCLES)), [(50, QUARANTINE), (140, BLOCKED)])
 
+    def test_facts_still_count_after_the_role_became_quarantine(self):
+        roles = {"gateway-a": ["gateway"]}
+        evaluator = Evaluator(POLICY, roles)
+        run({50: [fact("modbus_write", 50)]}, [50], evaluator)
+        roles["gateway-a"] = ["quarantine"]            # what the actuator does
+        facts = {t: [fact("modbus_write", t)] for t in (60, 120)}
+        self.assertEqual(levels(run(facts, [60, 120], evaluator)), [(120, BLOCKED)])
+
     def test_a_single_burst_is_not_enough(self):
         facts = {t: [fact("modbus_write", t)] for t in (50, 60, 70, 80)}
         self.assertEqual(levels(run(facts, CYCLES)), [(50, QUARANTINE)])

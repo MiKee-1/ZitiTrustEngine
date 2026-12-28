@@ -27,6 +27,7 @@ from trustengine.events import OBSERVED
 
 DEFAULT_POLICY = Path(__file__).with_name("policy.toml")
 CLASSES = {"hard", "soft", "alert", "ignore"}
+ACTIONS = {"none", "quarantine", "delete"}
 
 
 def load_policy(path=DEFAULT_POLICY):
@@ -34,6 +35,12 @@ def load_policy(path=DEFAULT_POLICY):
     with open(path, "rb") as f:
         policy = tomllib.load(f)
     levels = policy["levels"]
+    for level in levels:
+        if level["action"] not in ACTIONS:
+            raise ValueError(f"level {level['name']!r}: action {level['action']!r} "
+                             f"is not one of {sorted(ACTIONS)}")
+    if not set(policy["actuator"].values()) <= set(policy["scope"]["roles"]):
+        raise ValueError("the actuator's roles must be in the scope")
     for rule, level in policy["rules"].items():
         if not 0 <= level < len(levels):
             raise ValueError(f"rule {rule!r}: no level {level}")
@@ -75,6 +82,9 @@ class Evaluator:
 
     def in_scope(self, identity):
         return bool(set(self.roles.get(identity, ())) & set(self.policy["scope"]["roles"]))
+
+    def level_of(self, identity):
+        return self.standing[identity].level if identity in self.standing else 0
 
     def level_name(self, level):
         return self.policy["levels"][level]["name"]
