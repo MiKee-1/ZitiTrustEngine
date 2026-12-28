@@ -22,6 +22,15 @@ until ziti edge login "${CTRL_MGMT}" -u "${ZITI_USER}" -p "${ZITI_PWD}" -y >/tmp
 done
 echo "[setup] login ok."
 
+# The TrustEngine sends the admin password to this API, so it checks the
+# controller's certificate. Only the public CA certificates are saved, on a
+# volume of their own: the one with the PKI also holds the private keys.
+echo "[setup] saving the controller's CA certificates for the TrustEngine..."
+curl -sfk "${CTRL_MGMT}/.well-known/est/cacerts" | base64 -d \
+  | openssl pkcs7 -inform DER -print_certs -out /ca/ca.pem.tmp
+chmod 644 /ca/ca.pem.tmp
+mv /ca/ca.pem.tmp /ca/ca.pem
+
 echo "[setup] waiting for router '${ROUTER_NAME}' to come online..."
 router_online=0
 for _ in $(seq 1 40); do

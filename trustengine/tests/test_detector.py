@@ -18,6 +18,7 @@ CONFIG = {
     "rhythm": {"window_s": 60, "expected_interval_s": 10, "factor": 1.5},
     "second_modbus_connection": {"window_s": 60},
     "osquery_missing": {"after_s": 100},
+    "posture_contradiction": {"process": "/bin/poller", "modbus_port": "502", "snapshots": 2},
 }
 IP_A, IP_CLONE, IP_ADMIN = "10.19.1.21", "10.19.1.66", "10.19.2.10"
 
@@ -46,6 +47,16 @@ def login(ts, ip=IP_A, identity="gateway-a"):
 
 def osquery(ts):
     return event(ts, "osquery_processes", ip=None, trust=DECLARED)
+
+
+def sockets(ts, *states):
+    return event(ts, "osquery_modbus_sockets", ip=None, trust=DECLARED,
+                 sockets=[{"state": s, "remote_port": "502"} for s in states])
+
+
+def posture(ts, running=True, updated=0):
+    return event(ts, "posture_reported", ip=None, trust=DECLARED,
+                 processes=[{"running": running, "updated": updated, "hash": "h", "check_id": "c"}])
 
 
 def run(events, until, interval=10, detector=None):
@@ -186,10 +197,55 @@ class Alerts(unittest.TestCase):
         self.assertEqual([f.details["ip"] for f in found], [IP_CLONE])
 
 
+class RestartedPoller(unittest.TestCase):
+    def test_end_of_the_old_connection_known_late(self):
+        # conn.log comes about 6 s after the close: for a cycle both ports look open.
+        events = poller(1, 291) + [read(292 + 10 * n, port=40001) for n in range(5)]
+        self.assertNotIn("second_modbus_connection", kinds(run(events, 340)))
+
+
+class Posture(unittest.TestCase):
+    READINGS = [posture(t) for t in range(5, 300, 30)]
+
+    def test_running_but_no_connection_to_the_plc(self):
+        # Scenario 3: a fake poller that reads nothing.
+        events = self.READINGS + [sockets(t) for t in range(10, 300, 30)]
+        found = [f for f in run(events, 300) if f.kind == "posture_contradiction"]
+        self.assertTrue(found)
+        self.assertEqual((found[0].trust, found[0].count), (DECLARED, 2))
+
+    def test_running_but_no_process(self):
+        events = self.READINGS + [osquery(t) for t in range(10, 300, 30)]
+        self.assertIn("posture_contradiction", kinds(run(events, 300)))
+
+    def test_agreeing_or_a_single_snapshot(self):
+        states = [["ESTABLISHED"], ["TIME_WAIT"], ["ESTABLISHED", "TIME_WAIT"]] * 3
+        events = self.READINGS + [sockets(10 + 30 * n, *s) for n, s in enumerate(states)]
+        self.assertNotIn("posture_contradiction", kinds(run(events, 300)))
+
+    def test_stopped_poller_is_not_a_contradiction(self):
+        # Case 4: it stops at 101, but the posture read at 95 still said running.
+        events = [posture(t) for t in range(5, 100, 30)]
+        events += [posture(t, running=False, updated=103) for t in range(125, 300, 30)]
+        events += [sockets(t, *(["ESTABLISHED"] if t < 101 else [])) for t in range(2, 300, 20)]
+        self.assertNotIn("posture_contradiction", kinds(run(events, 300)))
+
+    def test_snapshots_from_before_the_poller_started(self):
+        events = [posture(t, updated=100) for t in range(105, 300, 30)]
+        events += [sockets(t) for t in (30, 60, 90)] + [sockets(120, "ESTABLISHED")]
+        self.assertNotIn("posture_contradiction", kinds(run(events, 300)))
+
+    def test_native_denial_is_recorded(self):
+        denied = event(5, "dial_denied", trust=DECLARED, checks=[{"name": "poller-running"}])
+        [found] = run([denied], 10)
+        self.assertEqual((found.kind, found.details["checks"]), ("native_denial", ["poller-running"]))
+
+
 class SavedState(unittest.TestCase):
     def test_restored_detector_goes_on_the_same_way(self):
         events = ([login(0)] + poller(1, 600) + [login(100, IP_CLONE)] + poller(101, 300, IP_CLONE)
-                  + [osquery(t) for t in range(5, 200, 30)])
+                  + [osquery(t) for t in range(5, 200, 30)]
+                  + [posture(t) for t in range(6, 400, 30)] + [sockets(t) for t in range(7, 400, 30)])
         events.sort(key=lambda e: e.ts)
         whole = run(events, 600)
 

@@ -52,6 +52,8 @@ sends_without_reads = "hard"
 rhythm = "soft"
 second_modbus_connection = "soft"
 osquery_missing = "soft"
+posture_contradiction = "soft"
+native_denial = "ignore"                 # OpenZiti already denied it: nothing to add
 unattributed_modbus = "alert"            # no identity whose permissions could be revoked
 login_failed = "alert"
 admin_login_unexpected_network = "alert"
@@ -91,10 +93,18 @@ expected_interval_s = 10
 factor = 1.5
 
 [detector.second_modbus_connection]
-# Ports of the same IP with requests in the window. A restarted poller closes
-# the old connection first.
+# Ports of the same IP in use together: a port with no request for this long
+# is forgotten.
 window_s = 60
 
 [detector.osquery_missing]
 # Snapshots come every 27-33 s depending on the run: about three missed.
 after_s = 100
+
+[detector.posture_contradiction]
+# The posture says this process runs, but this many osquery snapshots in a row
+# do not show it, or show no connection of the gateway to the Modbus port. One
+# snapshot is not enough: it may fall in the middle of a restart.
+process = "/usr/local/bin/gateway-poller"
+modbus_port = "502"
+snapshots = 2

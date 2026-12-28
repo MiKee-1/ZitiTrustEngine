@@ -21,6 +21,7 @@ from pathlib import Path
 
 from trustengine.engine import Engine, run_archive
 from trustengine.evaluator import load_policy
+from trustengine.identities import Identities
 from trustengine.replay import load_identities
 
 TRUSTED, SUSPECT, QUARANTINE, BLOCKED = range(4)
@@ -55,7 +56,7 @@ def read_truth(run_dir):
 
 def run(run_dir, state, policy, cycles=None):
     """Runs the engine; returns every cycle's findings and decisions."""
-    engine = Engine(run_dir, load_identities(run_dir), policy, state)
+    engine = Engine(run_dir, Identities(load_identities(run_dir)), policy, state)
     out = list(run_archive(engine, cycles=cycles))
     engine.close()
     return out

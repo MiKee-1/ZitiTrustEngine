@@ -3,9 +3,9 @@
 An external TrustEngine for OpenZiti in an OT/IT context
 (gateways that poll a Modbus server and write to a historian).
 
-Current state: the full lab the TrustEngine will observe, and the part of
-the TrustEngine that reads the logs and decides trust levels on archived
-runs (`trustengine/`). Two isolated
+Current state: the full lab, and a TrustEngine (`trustengine/`) that runs
+in it as a container, reads the sources live and decides trust levels, but
+only observes: it does not act on OpenZiti yet. Two isolated
 networks (`ot`, `it`) bridged only by the Ziti overlay; a synthetic Modbus
 server (`plc`); two gateways, each running `ziti-edge-tunnel`, a polling
 loop and `osqueryd`; a historian reachable only as a Ziti service, guarded
@@ -200,26 +200,55 @@ new id.
 `trustengine/` (Python standard library only) is being built in steps. So
 far it reads the log sources, finds the relevant facts and decides a trust
 level per gateway, keeping its state in SQLite; it does not act on OpenZiti
-yet and has only been run on archived runs.
+yet. It runs live, as the `trustengine` container, or on the logs of an
+archived run.
 
 - `collectors.py`: one per source (controller events, controller log,
   Zeek's `modbus.log` and `conn.log`, osquery), reading only the new lines;
+- `management.py`: the Edge Management API, read only: identities with their
+  roles, declared posture, dials denied by the posture check;
+- `identities.py`: the list of identities, shared by every component;
 - `correlator.py`: which identity is behind an IP, by the same rules as
   `analysis/ip_identity.py`, updated event by event;
 - `normalizer.py`: common format, time order, attribution. Each event is
-  marked as observed (recorded outside the gateway) or declared (osquery);
+  marked as observed (recorded outside the gateway) or declared (osquery,
+  posture, denied dials);
 - `detector.py`: the facts (Modbus writes, a cloned identity in use,
   circuits without Modbus reads, rhythm, a second Modbus connection,
-  osquery gone silent, alerts), each with the log lines behind it;
+  osquery gone silent, osquery contradicting the posture, alerts), each with
+  the log lines behind it;
 - `evaluator.py` and `policy.toml`: the policy engine. Levels trusted,
   suspect, quarantine, blocked; which facts are hard evidence, soft signals
   or alerts, thresholds and actions are all in the policy file;
 - `store.py`: facts, decisions, current levels and the state of every
   component, so a restart goes on from where it stopped;
-- `engine.py`: the polling loop tying them together;
+- `engine.py`: the polling cycle tying them together;
+- `live.py`: the loop on the real clock, run by the container;
 - `replay.py`: replays the logs of a run with a simulated clock.
 
 Every line read becomes an event or is counted as discarded, with a reason.
+
+### In the lab
+
+The `trustengine` service starts with the stack, on the `it` network only.
+It mounts just its log sources, read-only, and checks the controller's
+certificate with the CA that `ziti-setup` saves for it. A cycle runs every
+10 s. Its log has one line per new fact and per decision:
+
+```sh
+docker compose logs -f trustengine
+docker compose up -d --build --no-deps trustengine    # after changing its code
+docker compose cp trustengine:/state/trustengine.sqlite <file.sqlite>  # copy of its state
+```
+
+The state (facts, decisions, levels) is on the `trustengine-state` volume:
+it survives restarts, and `down -v` deletes it together with the identities
+it is about. After a stop the backlog in the logs is gone through one cycle
+at a time; at the very first start older logs only tell which IP belongs to
+which identity.
+
+### On archived runs
+
 With `<run>` a directory holding the logs of a run:
 
 ```sh
@@ -254,5 +283,5 @@ The historian's own data (readings and a log of every request) is in the
 ## Full reset
 
 ```sh
-docker compose down -v   # wipes the controller's PKI, every identity and the historian
+docker compose down -v   # wipes the controller's PKI, every identity, the historian and the TrustEngine's state
 ```
