@@ -130,6 +130,7 @@ services:
         aliases: [ziti-setup]
     volumes:
       - ziti-identities:/identities
+      - trustengine-ca:/ca
       - ./ziti/setup/setup.sh:/setup.sh:ro
     entrypoint: ["bash", "/setup.sh"]
 
@@ -353,6 +354,41 @@ services:
     depends_on:
       - plc
 
+  # ---------------------------------------------------------------------
+  # trustengine: reads the log sources and the Edge Management API every
+  # 10 s and decides a trust level per gateway. Observe only for now: it
+  # changes nothing on OpenZiti. "it" network only, out of the gateways'
+  # reach and where the Management API is.
+  #
+  # Only its sources are mounted, read-only: not runs/ (the scenarios' ground
+  # truth), poller/, posture/ or identities/. Its state is on a volume, so
+  # `down -v` deletes it together with the identities it is about.
+  # ---------------------------------------------------------------------
+  trustengine:
+    build: ./trustengine
+    restart: on-failure
+    depends_on:
+      ziti-setup:
+        condition: service_completed_successfully
+    environment:
+      - ZITI_USER=${ZITI_USER}
+      - ZITI_PWD=${ZITI_PWD}
+    command:
+      - --logs=/logs
+      - --state=/state/trustengine.sqlite
+      - --url=https://${ZITI_CTRL_EDGE_ADVERTISED_ADDRESS}:${ZITI_CTRL_MGMT_PORT}
+      - --ca=/ca/ca.pem
+    networks:
+      it:
+        ipv4_address: ${TRUSTENGINE_IT_IP}
+        aliases: [trustengine]
+    volumes:
+      - ./logs/controller:/logs/controller:ro
+      - ./logs/zeek:/logs/zeek:ro
+      - ./logs/osquery:/logs/osquery:ro
+      - trustengine-ca:/ca:ro
+      - trustengine-state:/state
+
 networks:
   ot:
     driver: bridge
@@ -369,3 +405,5 @@ volumes:
   ziti-fs:
   ziti-identities:
   historian-data:
+  trustengine-ca:
+  trustengine-state:
