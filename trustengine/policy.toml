@@ -20,7 +20,7 @@ action = "none"
 
 [[levels]]
 name = "quarantine"
-action = "quarantine"      # role #gateway replaced by #quarantine, open circuits closed
+action = "quarantine"      # role #gateway-access replaced by #quarantine, open circuits closed
 
 [[levels]]
 name = "blocked"
@@ -36,15 +36,16 @@ repeated_hard = 3 # hard evidence that keeps coming while in quarantine
 # Identities that get a trust level, by role attribute. The admin is left out
 # on purpose: it logs in from several IPs (our own tools) and quarantining it
 # would also cut out the TrustEngine. Its facts are only alerts.
-# "quarantine" is the role a gateway has while in quarantine: without it here,
-# its facts would be ignored and it could never be blocked.
+# "gateway" only says what the identity is: it gives no access, and stays also
+# in quarantine.
 [scope]
-roles = ["gateway", "quarantine"]
+roles = ["gateway"]
 
 # The two roles the actuator swaps. The policies on OpenZiti (dial, edge
-# router) must include the first one and not the second.
+# router) must include only the first one. Nobody else gives it: an identity
+# just created has no access until the TrustEngine has seen it.
 [actuator]
-normal_role = "gateway"
+access_role = "gateway-access"
 quarantine_role = "quarantine"
 
 # What each fact found by the detector is:
@@ -108,6 +109,9 @@ window_s = 60
 [detector.osquery_missing]
 # Snapshots come every 27-33 s depending on the run: about three missed.
 after_s = 100
+# Never seen at all since the gateway became active. In the archived runs osqueryd,
+# then started by hand, came up to 156 s after the gateway.
+never_seen_s = 240
 
 [detector.posture_contradiction]
 # The posture says this process runs, but this many osquery snapshots in a row

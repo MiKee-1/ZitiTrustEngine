@@ -7,15 +7,21 @@ else is simply done again in the next cycle, and a difference that is gone is
 the check that the action worked.
 
 What each action of the policy means:
-  none        the identity has its normal role;
-  quarantine  the normal role is replaced by the quarantine one, which no dial
+  none        the identity has the access role. Only the actuator gives it, so a
+              new identity has no access until its level has been looked at;
+  quarantine  the access role is replaced by the quarantine one, which no dial
               policy and no edge router policy includes, and its open circuits
               are closed. The identity stays logged in and can be observed;
   delete      the identity is deleted and its open circuits are closed.
 
 A deleted gateway that enrolls again has the same name and a new id. Only the
-ids known when the block was decided are deleted; a new one is reported, and
-is not watched until the administrator restores the gateway.
+ids known when the block was decided are deleted, and they are deleted even if
+the gateway has been restored in the meantime. A new id is kept in quarantine
+until the administrator restores the gateway.
+
+Restoring a blocked gateway also creates its new identity, unless there is one
+already. It cannot be used until the gateway enrolls with its one-time token,
+which the administrator takes there (see trustengine.admin).
 """
 
 import http.client
@@ -36,10 +42,9 @@ class Actuator:
         self.client = client
         self.levels = policy["levels"]
         self.scope = set(policy["scope"]["roles"])
-        self.normal_role = policy["actuator"]["normal_role"]
+        self.access_role = policy["actuator"]["access_role"]
         self.quarantine_role = policy["actuator"]["quarantine_role"]
         self.blocked = {}       # identity name -> ids to delete
-        self.reported = set()   # new ids of blocked identities, already reported
 
     def note(self, decisions, names):
         """Remembers which ids a block is about; names: identity id -> name.
@@ -49,8 +54,6 @@ class Actuator:
         for d in decisions:
             if self.levels[d.new_level]["action"] == "delete":
                 self.blocked[d.identity] = [i for i, name in names.items() if name == d.identity]
-            else:
-                self.blocked.pop(d.identity, None)
 
     def act(self, level_of, present):
         """Returns the actions done or failed.
@@ -62,32 +65,39 @@ class Actuator:
         if present is None:
             return []
         done = []
-        for name, ids in self.blocked.items():
+        for name, ids in list(self.blocked.items()):
             for identity_id in ids:
                 if identity_id in present:
                     self.attempt(done, name, "identity deleted",
                                  self.client.delete_identity, identity_id)
                 self.close_circuits(done, name, identity_id)
+            # Restored: the old ids are forgotten only once they are gone.
+            if self.action(level_of, name) != "delete" and not set(ids) & set(present):
+                if any(i["name"] == name for i in present.values()):
+                    del self.blocked[name]
+                else:   # next cycle it is there, or it is tried again
+                    self.attempt(done, name, "new identity created, to be enrolled",
+                                 self.client.create_identity, name, sorted(self.scope))
         for identity_id, i in present.items():
-            if i["admin"]:
+            if (i["admin"] or not self.scope & set(i["roles"])
+                    or identity_id in self.blocked.get(i["name"], ())):
                 continue
-            action = self.levels[level_of(i["name"])]["action"]
-            if action == "quarantine":
+            action = self.action(level_of, i["name"])
+            # "delete" here: the new identity of a gateway that is still blocked.
+            if action in ("quarantine", "delete"):
                 self.set_role(done, identity_id, i, self.quarantine_role)
                 # After the role: no new circuit can be opened in between.
                 self.close_circuits(done, i["name"], identity_id)
-            elif action == "none" and self.scope & set(i["roles"]):
-                self.set_role(done, identity_id, i, self.normal_role)
-            elif action == "delete" and identity_id not in self.blocked.get(i["name"], ()):
-                if identity_id not in self.reported:
-                    self.reported.add(identity_id)
-                    done.append(Action(time.time(), i["name"], f"new identity {identity_id} of a "
-                                       "blocked gateway: left alone, not watched until restored"))
+            elif action == "none":
+                self.set_role(done, identity_id, i, self.access_role)
         return done
 
+    def action(self, level_of, name):
+        return self.levels[level_of(name)]["action"]
+
     def set_role(self, done, identity_id, identity, role):
-        """Swaps the normal and the quarantine role; the other roles stay."""
-        ours = {self.normal_role, self.quarantine_role}
+        """Swaps the access and the quarantine role; the other roles stay."""
+        ours = {self.access_role, self.quarantine_role}
         if ours & set(identity["roles"]) != {role}:
             roles = [r for r in identity["roles"] if r not in ours] + [role]
             self.attempt(done, identity["name"], f"role set to {role}",

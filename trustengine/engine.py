@@ -7,7 +7,8 @@ Each cycle:
   4. the evaluator applies the policy and decides the levels;
   5. the store saves facts, decisions and the state of every component,
      so a restart goes on from here;
-  6. in active mode, the actuator makes OpenZiti match the levels.
+  6. the administrator's requests are applied, if there are any;
+  7. in active mode, the actuator makes OpenZiti match the levels.
 
 On an archived run there is nothing to act on: the decisions are only recorded.
 
@@ -85,14 +86,26 @@ class Engine:
         """First start ever: what is already in the logs is history.
 
         It only says which IP belongs to which identity: an old attack is not
-        something that is happening now.
+        something that is happening now. A quarantine role on the controller is
+        instead a decision still in force: those gateways start in quarantine.
+
+        Returns those decisions. Nothing is saved if the controller could not be
+        read, so that a restart is again a first start.
         """
         self.read(now)
         self.normalizer.release(now)
+        if self.management is not None and self.management.error is not None:
+            return []
         # After a `down -v` the old logs name identities that no longer exist:
         # still holding their IPs, they would make the new ones ambiguous.
         self.normalizer.correlator.forget_unknown()
-        self.store.save_cycle(now, [], self.evaluator.classify, [], self.components)
+        quarantine_role = self.evaluator.policy["actuator"]["quarantine_role"]
+        decisions = [self.evaluator.adopt_quarantine(name, now)
+                     for name, roles in sorted(self.identities.roles.items())
+                     if quarantine_role in roles]
+        decisions = [d for d in decisions if d is not None]
+        self.store.save_cycle(now, [], self.evaluator.classify, decisions, self.components)
+        return decisions
 
     def advance(self, last, now, interval):
         """Live: from the cycle at `last` to `now`; yields each cycle's time and result.
@@ -118,6 +131,33 @@ class Engine:
             self.actuator.note(decisions, self.identities.names)
         self.store.save_cycle(now, findings, self.evaluator.classify, decisions, self.components)
         return events, findings, decisions, alerts
+
+    def apply_requests(self, now):
+        """Applies the restores asked through the admin interface.
+
+        now: the cycle just finished. Returns the decisions and the refusals, as
+        (identity, reason) pairs. Each request is closed in the same
+        transaction as its decision: it is never applied twice.
+        """
+        decisions, refused = [], []
+        for request_id, identity, level, note in self.store.pending_requests():
+            current = self.evaluator.level_of(identity)
+            try:
+                # The administrator decided on what the page showed: a gateway
+                # blocked in the meantime must not come out as if in quarantine.
+                if current != level:
+                    raise ValueError(f"{identity} is now {self.evaluator.level_name(current)}")
+                decision = self.evaluator.restore(identity, now, note)
+            except ValueError as e:
+                self.store.refuse_request(request_id, now, str(e))
+                refused.append((identity, str(e)))
+                continue
+            if self.actuator is not None:
+                self.actuator.note([decision], self.identities.names)
+            self.store.save_cycle(now, [], self.evaluator.classify, [decision], self.components,
+                                  request_id=request_id)
+            decisions.append(decision)
+        return decisions, refused
 
     def act(self):
         """Applies the current levels to OpenZiti; returns the actions.
