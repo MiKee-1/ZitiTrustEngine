@@ -356,9 +356,9 @@ services:
 
   # ---------------------------------------------------------------------
   # trustengine: reads the log sources and the Edge Management API every
-  # 10 s and decides a trust level per gateway. Observe only for now: it
-  # changes nothing on OpenZiti. "it" network only, out of the gateways'
-  # reach and where the Management API is.
+  # 10 s, decides a trust level per gateway and, in active mode, applies it
+  # on OpenZiti (TRUSTENGINE_MODE in .env). "it" network only, out of the
+  # gateways' reach and where the Management API is.
   #
   # Only its sources are mounted, read-only: not runs/ (the scenarios' ground
   # truth), poller/, posture/ or identities/. Its state is on a volume, so
@@ -378,6 +378,7 @@ services:
       - --state=/state/trustengine.sqlite
       - --url=https://${ZITI_CTRL_EDGE_ADVERTISED_ADDRESS}:${ZITI_CTRL_MGMT_PORT}
       - --ca=/ca/ca.pem
+      - --mode=${TRUSTENGINE_MODE}
     networks:
       it:
         ipv4_address: ${TRUSTENGINE_IT_IP}
