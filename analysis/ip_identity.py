@@ -9,17 +9,20 @@ Where the (identity, IP) association comes from:
 
   edge.apiSessions  a login, with ip_address: opens an interval in which the
                     IP belongs to that identity. A tunneler logs in once at
-                    start and keeps that session, so the interval stays open
-                    until the identity goes offline.
-  sdk               sdk-offline closes the identity's open intervals. It is
-                    per identity: with two instances of the same identity
-                    (a cloned certificate) it only fires once both are gone.
+                    start and keeps that session. The interval ends when
+                    another identity logs in from the same IP while this one
+                    is offline.
+  sdk               sdk-offline and sdk-online. Going offline does not end the
+                    interval: a gateway cut off from the router (quarantine)
+                    comes back without a new login. It is per identity: with
+                    two instances of the same identity (a cloned certificate)
+                    sdk-offline only fires once both are gone.
   fabric.circuits   actual use of the service. No IP of its own, resolved
                     through circuit.client_id == edge.sessions.id and
                     session.api_session_id == edge.apiSessions.id; shown as
                     an extra source when close to a Modbus record.
 
-The same identity holding two overlapping intervals from different IPs is
+The same identity logged in from two IPs with no sdk-offline in between is
 what a certificate used in parallel looks like: listed at the end.
 
 Usage (from the repo root, stdlib only):
@@ -61,23 +64,32 @@ def load_events(path):
 
 
 def build_intervals(events, names):
-    """[start, end, ip, identity] per login, end = next sdk-offline or open."""
-    intervals = []
+    """[start, end, ip, identity, offline] per login.
+
+    end: when the IP passed to another identity; offline: the identity's next
+    sdk-offline. Both open (INF) if it did not happen.
+    """
+    intervals, offline_ids = [], set()
     for e in sorted(events, key=lambda e: e["timestamp"]):
         ns, ts = e["namespace"], parse_ts(e["timestamp"])
         if ns == "edge.apiSessions" and e["event_type"] == "created":
             ip, ident = strip_port(e["ip_address"]), e["identity_id"]
             for iv in intervals:
-                # After a `down -v` the same gateway comes back under a new id
-                # from the same IP: the old id's interval ends here.
+                # Same name, other id: after a `down -v` or a new enrollment the
+                # same gateway comes back from the same IP under a new id.
+                same_name = ident in names and names.get(iv[3]) == names[ident]
                 if (iv[1] == INF and iv[2] == ip and iv[3] != ident
-                        and ident in names and names.get(iv[3]) == names[ident]):
+                        and (same_name or iv[3] in offline_ids)):
                     iv[1] = ts
-            intervals.append([ts, INF, ip, ident])
+            offline_ids.discard(ident)
+            intervals.append([ts, INF, ip, ident, INF])
+        elif ns == "sdk" and e["event_type"] == "sdk-online":
+            offline_ids.discard(e["identity_id"])
         elif ns == "sdk" and e["event_type"] == "sdk-offline":
+            offline_ids.add(e["identity_id"])
             for iv in intervals:
-                if iv[3] == e["identity_id"] and iv[1] == INF:
-                    iv[1] = ts
+                if iv[3] == e["identity_id"] and iv[4] == INF:
+                    iv[4] = ts
     return intervals
 
 
@@ -168,9 +180,9 @@ def main():
     for ident, ivs in by_ident.items():
         for i, a in enumerate(ivs):
             for b in ivs[i + 1:]:
-                if a[2] != b[2] and a[0] < b[1] and b[0] < a[1]:
-                    print(f"{name(ident)}\t{a[2]} [{fmt(a[0])} - {fmt(a[1])}]"
-                          f"  vs  {b[2]} [{fmt(b[0])} - {fmt(b[1])}]")
+                if a[2] != b[2] and a[0] < b[4] and b[0] < a[4]:
+                    print(f"{name(ident)}\t{a[2]} [{fmt(a[0])} - {fmt(a[4])}]"
+                          f"  vs  {b[2]} [{fmt(b[0])} - {fmt(b[4])}]")
                     found = True
     if not found:
         print("(none)")

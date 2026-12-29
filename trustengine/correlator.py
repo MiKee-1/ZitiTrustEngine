@@ -10,8 +10,7 @@ one event at a time:
   - an IP changes hands when another identity logs in from it while the old one
     is offline. If the old one is still online, both hold it.
 
-analysis/ip_identity.py releases the IP at sdk-offline instead: the two agree
-as long as no gateway comes back without a login.
+analysis/ip_identity.py follows the same rules, afterwards and on whole files.
 
 It has no clock: the answers refer to the last event given, so events must be
 given in time order.
