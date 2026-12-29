@@ -125,6 +125,7 @@ services:
       - ZITI_USER=${ZITI_USER}
       - ZITI_PWD=${ZITI_PWD}
       - ZITI_ROUTER_NAME=${ZITI_ROUTER_NAME}
+      - TRUSTENGINE_MODE=${TRUSTENGINE_MODE}
     networks:
       it:
         aliases: [ziti-setup]
@@ -363,6 +364,9 @@ services:
   # Only its sources are mounted, read-only: not runs/ (the scenarios' ground
   # truth), poller/, posture/ or identities/. Its state is on a volume, so
   # `down -v` deletes it together with the identities it is about.
+  #
+  # The admin interface listens on its "it" address only and no port is
+  # published: the gateways cannot reach it, the host can (Linux).
   # ---------------------------------------------------------------------
   trustengine:
     build: ./trustengine
@@ -373,12 +377,15 @@ services:
     environment:
       - ZITI_USER=${ZITI_USER}
       - ZITI_PWD=${ZITI_PWD}
+      - TRUSTENGINE_ADMIN_USER=${TRUSTENGINE_ADMIN_USER}
+      - TRUSTENGINE_ADMIN_PWD=${TRUSTENGINE_ADMIN_PWD}
     command:
       - --logs=/logs
       - --state=/state/trustengine.sqlite
       - --url=https://${ZITI_CTRL_EDGE_ADVERTISED_ADDRESS}:${ZITI_CTRL_MGMT_PORT}
       - --ca=/ca/ca.pem
       - --mode=${TRUSTENGINE_MODE}
+      - --admin=${TRUSTENGINE_IT_IP}:${TRUSTENGINE_ADMIN_PORT}
     networks:
       it:
         ipv4_address: ${TRUSTENGINE_IT_IP}
