@@ -2,9 +2,9 @@
 
 Two kinds of content:
 
-  - the history, for the administrator and for the thesis: every fact found
-    (with its class under the policy), every decision with its reason, and the
-    current level of each identity;
+  - the history, for the administrator: every fact found (with its class under
+    the policy), every decision with its reason, every action on OpenZiti, and
+    the current level of each identity;
   - the checkpoint: the state of every component (where each log was read up
     to, IP/identity bindings, events still waiting, the detector's windows,
     the evaluator's standings), so that after a restart the TrustEngine goes
@@ -12,7 +12,8 @@ Two kinds of content:
 
 Everything about a cycle is written in one transaction: after a crash the
 file holds either the whole cycle or none of it, never a checkpoint that
-does not match the history.
+does not match the history. The actions come after it and are written on their
+own: a decision is always saved before anything is done about it.
 
 No session token is ever stored: events do not carry them, and the records
 waiting in the normalizer are saved without their raw content.
@@ -47,6 +48,16 @@ CREATE TABLE IF NOT EXISTS decisions (
     reason TEXT NOT NULL,
     findings TEXT NOT NULL      -- JSON list of the facts behind it
 );
+CREATE TABLE IF NOT EXISTS actions (
+    id INTEGER PRIMARY KEY,
+    ts REAL NOT NULL,           -- when it was asked to the controller
+    identity TEXT NOT NULL,
+    action TEXT NOT NULL,
+    error TEXT                  -- NULL: done
+);
+CREATE TABLE IF NOT EXISTS mode (
+    mode TEXT NOT NULL          -- one row: observe or active, set at the first start
+);
 CREATE TABLE IF NOT EXISTS levels (
     identity TEXT PRIMARY KEY,
     level INTEGER NOT NULL,
@@ -70,6 +81,27 @@ class Store:
     def __init__(self, path):
         self.db = sqlite3.connect(path)
         self.db.executescript(SCHEMA)
+
+    def check_mode(self, mode):
+        """A store belongs to one mode, the one it was created in.
+
+        Levels decided while observing were never applied: applying them later
+        could delete an identity because of old evidence.
+        """
+        with self.db:
+            self.db.execute("INSERT INTO mode SELECT ? WHERE NOT EXISTS (SELECT * FROM mode)",
+                            (mode,))
+        [saved] = self.db.execute("SELECT mode FROM mode").fetchone()
+        if saved != mode:
+            self.close()
+            raise ValueError(f"this state was created in {saved} mode, not {mode}: "
+                             "start again from a new state (docker compose down -v)")
+
+    def save_actions(self, actions):
+        with self.db:
+            self.db.executemany(
+                "INSERT INTO actions (ts, identity, action, error) VALUES (?, ?, ?, ?)",
+                [(a.ts, a.identity, a.action, a.error) for a in actions])
 
     def close(self):
         self.db.close()
