@@ -16,7 +16,7 @@ Facts:
   sends_without_reads       circuits from an IP that has stopped reading Modbus
   rhythm                    more Modbus reads or circuits than expected
   second_modbus_connection  two Modbus connections in use together from the same IP
-  osquery_missing           osquery snapshots stopped while the identity is active
+  osquery_missing           osquery snapshots stopped, or never came, while the identity is active
   posture_contradiction     posture says the poller runs, osquery shows it does not
   native_denial             a dial denied by OpenZiti's own posture check
   unattributed_modbus       Modbus from an IP with no identity, or more than one
@@ -271,8 +271,7 @@ class Detector:
                             sorted([ports[p][1], ports[p][2]] for p in together),
                             ip=ip, ports=sorted(together, key=int))
 
-        # osquery stopped: counted only once it has been seen (it may start
-        # later than the gateway), and only while the identity is active.
+        # osquery stopped, counted only while the identity is active.
         after = cfg["osquery_missing"]["after_s"]
         inactivity = cfg["cloned_identity"]["inactivity_s"]
         for who, last in self.osquery.items():
@@ -280,6 +279,15 @@ class Detector:
             if active and now - last[0] > after:
                 # Built on the absence of what the gateway declares.
                 finding("osquery_missing", who, [last], trust=DECLARED, after_s=after)
+
+        # osquery never seen: a longer time, since it may start after the gateway.
+        after_never = cfg["osquery_missing"]["never_seen_s"]
+        for who, ips in self.activity.items():
+            since = [s for s, l in ips.values() if now - l <= inactivity]
+            if who not in self.osquery and since and now - min(since) > after_never:
+                latest = (self.reads.get(who) or self.circuits.get(who) or [[min(since), "-"]])[-1]
+                finding("osquery_missing", who, [latest], trust=DECLARED, never_seen=True,
+                        active_since=min(since))
 
         # Posture against osquery. Only the snapshots between the last change of
         # the posture and its last reading: the posture was "running" all that

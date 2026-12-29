@@ -97,8 +97,9 @@ class Restart(unittest.TestCase):
         self.addCleanup(store.close)
         self.assertEqual(store.levels()["gateway-a"][0], 3)   # writes go on: blocked
         self.assertEqual([(old, new) for _, _, old, new, _ in store.decisions()], [(0, 2), (2, 3)])
-        classes = {row[0] for row in store.db.execute("SELECT class FROM findings")}
-        self.assertEqual(classes, {"hard"})
+        # These logs have no osquery at all, which is a soft signal.
+        facts = set(store.db.execute("SELECT kind, class FROM findings"))
+        self.assertEqual(facts, {("modbus_write", "hard"), ("osquery_missing", "soft")})
 
     def test_a_lasting_fact_is_one_row(self):
         fact = Finding("rhythm", "gateway-a", 10, 5, 9, 10, "observed", ("f:1",), {"reads": 10})
