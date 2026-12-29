@@ -199,7 +199,8 @@ new id.
 
 `trustengine/` (Python standard library only) is being built in steps. So
 far it reads the log sources, finds the relevant facts, decides a trust
-level per gateway and applies it on OpenZiti, keeping its state in SQLite.
+level per gateway and applies it on OpenZiti, keeping its state in SQLite;
+a web page shows it to the administrator, who can restore a gateway.
 It runs live, as the `trustengine` container, or on the logs of an
 archived run.
 
@@ -207,27 +208,28 @@ archived run.
   Zeek's `modbus.log` and `conn.log`, osquery), reading only the new lines;
 - `management.py`: the controller's management API. The collector reads
   identities with their roles, declared posture and dials denied by the posture
-  check; the client also has the calls that change roles, close circuits and
-  delete identities;
+  check; the client also has the calls that change roles, close circuits,
+  create and delete identities;
 - `identities.py`: the list of identities, shared by every component;
-- `correlator.py`: which identity is behind an IP, updated event by event. Unlike
-  `analysis/ip_identity.py`, a gateway that goes offline keeps its IP until
-  another identity logs in from it;
+- `correlator.py`: which identity is behind an IP, updated event by event. A
+  gateway that goes offline keeps its IP until another identity logs in from
+  it;
 - `normalizer.py`: common format, time order, attribution. Each event is
   marked as observed (recorded outside the gateway) or declared (osquery,
   posture, denied dials);
 - `detector.py`: the facts (Modbus writes, a cloned identity in use,
   circuits without Modbus reads, rhythm, a second Modbus connection,
-  osquery gone silent, osquery contradicting the posture, alerts), each with
+  osquery gone silent or never seen, osquery contradicting the posture, alerts), each with
   the log lines behind it;
 - `evaluator.py` and `policy.toml`: the policy engine. Levels trusted,
   suspect, quarantine, blocked; which facts are hard evidence, soft signals
   or alerts, thresholds and actions are all in the policy file;
-- `store.py`: facts, decisions, current levels and the state of every
-  component, so a restart goes on from where it stopped;
+- `store.py`: facts, decisions, current levels, the administrator's requests
+  and the state of every component, so a restart goes on from where it stopped;
 - `actuator.py`: in every cycle compares the levels with the controller and acts on
-  the difference. Quarantine: role `#gateway` replaced by `#quarantine`, open
-  circuits closed. Blocked: identity deleted;
+  the difference. Trusted and suspect: role `#gateway-access`. Quarantine: that
+  role replaced by `#quarantine`, open circuits closed. Blocked: identity deleted;
+- `admin.py`: the admin interface, see below;
 - `engine.py`: the polling cycle tying them together;
 - `live.py`: the loop on the real clock, run by the container;
 - `replay.py`: replays the logs of a run with a simulated clock.
@@ -243,9 +245,13 @@ certificate with the CA that `ziti-setup` saves for it. A cycle runs every
 
 `TRUSTENGINE_MODE` in `.env` is `active`, or `observe` to only record the
 decisions. A state belongs to the mode it was created in: change it after a
-`down -v`. Quarantine and block are not left automatically, and there is no
-admin interface yet: for now the way out is a `down -v`.
+`down -v`.
 
+Gateways are created with role `#gateway`, which gives no access. The policies
+accept only `#gateway-access`, and only the TrustEngine gives it: a new identity
+is not let in before the TrustEngine has seen it. If the TrustEngine is stopped,
+the gateways already let in go on working and new ones wait. In `observe` mode
+`ziti-setup` gives the access.
 
 ```sh
 docker compose logs -f trustengine
@@ -257,7 +263,32 @@ The state (facts, decisions, actions, levels) is on the `trustengine-state` volu
 it survives restarts, and `down -v` deletes it together with the identities
 it is about. After a stop the backlog in the logs is gone through one cycle
 at a time; at the very first start older logs only tell which IP belongs to
-which identity.
+which identity. A gateway found with role `#quarantine` at the very first start
+(the state was lost, the controller was not) starts in quarantine.
+
+### Admin interface
+
+`http://10.19.2.40:8080`, with `TRUSTENGINE_ADMIN_USER` and
+`TRUSTENGINE_ADMIN_PWD` from `.env`. It listens only on the `it` network and no
+port is published: on Linux the host reaches it directly, the gateways do not.
+Plain HTTP: the password is in clear on that network.
+
+It shows levels with their reasons, facts, alerts, decisions and actions.
+Quarantine and block are left only from here, with a note: the request is
+stored and applied by the loop in its next cycle, and refused if the level has
+changed since the page was read.
+
+- quarantine: the gateway goes back to suspect and gets its access back;
+- blocked: the TrustEngine creates a new identity and the page offers its
+  one-time enrollment token. With the token saved as `gateway-b.jwt`, take it to
+  the gateway in place of the old identity:
+
+```sh
+docker compose exec -T gateway-b sh -c \
+  'cat > /identities/gateway-b.jwt && rm /identities/gateway-b.json' < gateway-b.jwt
+docker compose restart gateway-b
+rm gateway-b.jwt
+```
 
 ### On archived runs
 
