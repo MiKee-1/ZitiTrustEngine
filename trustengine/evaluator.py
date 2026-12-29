@@ -39,8 +39,9 @@ def load_policy(path=DEFAULT_POLICY):
         if level["action"] not in ACTIONS:
             raise ValueError(f"level {level['name']!r}: action {level['action']!r} "
                              f"is not one of {sorted(ACTIONS)}")
-    if not set(policy["actuator"].values()) <= set(policy["scope"]["roles"]):
-        raise ValueError("the actuator's roles must be in the scope")
+    # A gateway would leave the scope, and never be watched again, with its access.
+    if set(policy["actuator"].values()) & set(policy["scope"]["roles"]):
+        raise ValueError("the roles of the scope cannot be those the actuator swaps")
     for rule, level in policy["rules"].items():
         if not 0 <= level < len(levels):
             raise ValueError(f"rule {rule!r}: no level {level}")
@@ -181,10 +182,25 @@ class Evaluator:
                     return [a, b]
         return None
 
+    def adopt_quarantine(self, identity, now):
+        """At the first start ever: an identity found with the quarantine role.
+
+        Someone decided it before this state existed (the old state was lost):
+        starting from "trusted" would give the access back. None if the policy
+        has no level for it.
+        """
+        for level, l in enumerate(self.policy["levels"]):
+            if l["action"] == "quarantine":
+                self.standing[identity] = Standing(level=level, since=now, quarantine_cycle=now)
+                return Decision(identity, now, 0, level,
+                                "already in quarantine on the controller at the first start")
+        return None
+
     def restore(self, identity, now, note):
         """The administrator's way out: quarantine -> suspect, blocked -> trusted.
 
-        From blocked only after a new enrollment, which the caller must have done.
+        A blocked identity has been deleted: "trusted" is for the new one that
+        takes its name.
         """
         s = self.standing.get(identity, Standing())
         rules = self.policy["rules"]

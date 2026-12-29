@@ -50,12 +50,16 @@ echo "[setup] router online."
 # policy every time a circuit is opened, while the dial policy is only checked when
 # the client asks for the service. A gateway moved to the #quarantine role by the
 # TrustEngine is so cut off at once, even if its client ignores the change.
+#
+# #gateway-access, not #gateway: every gateway is created with #gateway, which gives
+# nothing, and the TrustEngine adds the access. A new identity is never let in
+# before the TrustEngine has seen it.
 echo "[setup] edge-router-policy / service-edge-router-policy (single router)..."
 ziti edge create edge-router-policy allEdgeRouters --edge-router-roles '#all' \
-  --identity-roles '#gateway,#historian-host' --semantic AnyOf \
+  --identity-roles '#gateway-access,#historian-host' --semantic AnyOf \
   || echo "[setup]   already exists, continuing"
 # also narrows a policy created by an earlier run
-ziti edge update edge-router-policy allEdgeRouters --identity-roles '#gateway,#historian-host'
+ziti edge update edge-router-policy allEdgeRouters --identity-roles '#gateway-access,#historian-host'
 ziti edge create service-edge-router-policy allSvcAllRouters --edge-router-roles '#all' --service-roles '#all' \
   || echo "[setup]   already exists, continuing"
 
@@ -71,7 +75,7 @@ mkdir -p /identities
 # Identities enrolled here with "ziti edge enroll" (RSA keys) failed the tunneler's TLS
 # handshake with the controller's OIDC endpoint; tunneler-enrolled ones (EC keys) work.
 #
-# The role attribute used by the policies is given only at creation: this script runs
+# The role attributes are given only at creation: this script runs
 # at every `docker compose up`, and setting it again would undo a quarantine, or fail
 # on an identity deleted by the TrustEngine.
 create_identity() {
@@ -86,8 +90,11 @@ create_identity() {
   ziti edge create identity "${name}" --role-attributes "${role}" -o "${dir}/${name}.jwt"
 }
 
-create_identity gateway-a gateway
-create_identity gateway-b gateway
+# In observe mode the TrustEngine changes nothing, so the access is given here.
+gateway_roles=gateway
+[ "${TRUSTENGINE_MODE:-active}" = active ] || gateway_roles=gateway,gateway-access
+create_identity gateway-a "${gateway_roles}"
+create_identity gateway-b "${gateway_roles}"
 create_identity ziti-host historian-host
 # ziti-host runs as nobody:ziti (65534:2171) and writes its enrolled identity, a
 # backup and config updates in its directory, so the directory must belong to it.
@@ -117,11 +124,12 @@ ziti edge create posture-check process poller-running Linux /usr/local/bin/gatew
   || echo "[setup]   posture check already exists"
 
 echo "[setup] service policies (dial for the gateways, bind for ziti-host)..."
-ziti edge create service-policy historian-dial Dial --service-roles '@historian' --identity-roles '#gateway' \
+ziti edge create service-policy historian-dial Dial --service-roles '@historian' --identity-roles '#gateway-access' \
   --posture-check-roles '#poller-running' \
   || echo "[setup]   dial policy already exists"
-# also applies the posture check to a dial policy created by an earlier run
-ziti edge update service-policy historian-dial --posture-check-roles '#poller-running'
+# also applies role and posture check to a dial policy created by an earlier run
+ziti edge update service-policy historian-dial --identity-roles '#gateway-access' \
+  --posture-check-roles '#poller-running'
 ziti edge create service-policy historian-bind Bind --service-roles '@historian' --identity-roles '#historian-host' \
   || echo "[setup]   bind policy already exists"
 

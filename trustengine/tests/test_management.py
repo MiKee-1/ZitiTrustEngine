@@ -40,6 +40,8 @@ class FakeController(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
+        if "/authenticate" not in self.path:
+            return self.do_PATCH()
         self.rfile.read(int(self.headers["Content-Length"]))
         self.server.logins += 1
         self.server.token = f"SECRET-{self.server.logins}"
@@ -142,6 +144,19 @@ class ManagementTest(unittest.TestCase):
             ("PATCH", "/edge/management/v1/identities/id-a", {"roleAttributes": ["quarantine"]}),
             ("DELETE", "/fabric/v1/circuits/c1", {"immediate": True}),
             ("DELETE", "/edge/management/v1/identities/id-a", None)])
+
+    def test_new_identity_and_its_token(self):
+        self.collector.client.create_identity("gateway-a", ["gateway"])
+        [(method, path, body)] = self.server.changes
+        self.assertEqual((method, path), ("POST", "/edge/management/v1/identities"))
+        self.assertEqual((body["roleAttributes"], body["enrollment"], body["isAdmin"]),
+                         (["gateway"], {"ott": True}, False))
+        self.server.identities[0]["enrollment"] = {"ott": {"jwt": "SECRET-JWT"}}
+        self.collector.poll(T0)
+        self.assertEqual(self.collector.present["id-a"]["token"], "SECRET-JWT")
+        self.assertIsNone(self.collector.present["id-0"]["token"])
+        for state in (self.collector.to_state(), self.identities.to_state()):
+            self.assertNotIn("SECRET", json.dumps(state))
 
     def test_change_after_the_session_expired_is_done_once(self):
         client = self.collector.client

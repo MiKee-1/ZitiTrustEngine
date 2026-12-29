@@ -59,7 +59,7 @@ class Hard(unittest.TestCase):
         roles = {"gateway-a": ["gateway"]}
         evaluator = Evaluator(POLICY, roles)
         run({50: [fact("modbus_write", 50)]}, [50], evaluator)
-        roles["gateway-a"] = ["quarantine"]            # what the actuator does
+        roles["gateway-a"] = ["gateway", "quarantine"] # what the actuator does
         facts = {t: [fact("modbus_write", t)] for t in (60, 120)}
         self.assertEqual(levels(run(facts, [60, 120], evaluator)), [(120, BLOCKED)])
 

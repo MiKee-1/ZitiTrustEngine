@@ -4,7 +4,7 @@ Two kinds of content:
 
   - the history, for the administrator: every fact found (with its class under
     the policy), every decision with its reason, every action on OpenZiti, and
-    the current level of each identity;
+    the current level of each identity, every request of the administrator;
   - the checkpoint: the state of every component (where each log was read up
     to, IP/identity bindings, events still waiting, the detector's windows,
     the evaluator's standings), so that after a restart the TrustEngine goes
@@ -55,6 +55,15 @@ CREATE TABLE IF NOT EXISTS actions (
     action TEXT NOT NULL,
     error TEXT                  -- NULL: done
 );
+CREATE TABLE IF NOT EXISTS requests (
+    id INTEGER PRIMARY KEY,
+    ts REAL NOT NULL,           -- when the administrator asked for the restore
+    identity TEXT NOT NULL,
+    level INTEGER NOT NULL,     -- the level the administrator saw
+    note TEXT NOT NULL,
+    done REAL,                  -- cycle that handled it, NULL: still waiting
+    outcome TEXT                -- "applied", or why it was refused
+);
 CREATE TABLE IF NOT EXISTS mode (
     mode TEXT NOT NULL          -- one row: observe or active, set at the first start
 );
@@ -103,16 +112,38 @@ class Store:
                 "INSERT INTO actions (ts, identity, action, error) VALUES (?, ?, ?, ?)",
                 [(a.ts, a.identity, a.action, a.error) for a in actions])
 
+    # --- the administrator's requests ---
+
+    def add_request(self, ts, identity, level, note):
+        with self.db:
+            self.db.execute("INSERT INTO requests (ts, identity, level, note) VALUES (?, ?, ?, ?)",
+                            (ts, identity, level, note))
+
+    def pending_requests(self):
+        return self.db.execute("SELECT id, identity, level, note FROM requests"
+                               " WHERE done IS NULL ORDER BY id").fetchall()
+
+    def refuse_request(self, request_id, now, reason):
+        with self.db:
+            self.close_request(request_id, now, f"refused: {reason}")
+
+    def close_request(self, request_id, now, outcome):
+        self.db.execute("UPDATE requests SET done = ?, outcome = ? WHERE id = ?",
+                        (now, outcome, request_id))
+
     def close(self):
         self.db.close()
 
-    def save_cycle(self, now, findings, classify, decisions, components):
+    def save_cycle(self, now, findings, classify, decisions, components, request_id=None):
         """Writes one cycle: its facts, its decisions and every component's state.
 
         classify: finding -> class under the policy.
         components: name -> object with to_state().
+        request_id: the administrator's request the decision answers, if any.
         """
         with self.db:   # one transaction: all of it or nothing
+            if request_id is not None:
+                self.close_request(request_id, now, "applied")
             self.save_findings(findings, classify)
             for d in decisions:
                 self.db.execute(

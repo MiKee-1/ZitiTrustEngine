@@ -89,6 +89,12 @@ class ManagementClient:
     def close_circuit(self, circuit_id):
         self.delete(f"{FABRIC}/circuits/{circuit_id}", {"immediate": True})
 
+    def create_identity(self, name, roles):
+        """A new identity with a one-time enrollment token, see `enrollment_token`."""
+        self.call("POST", EDGE + "/identities", {
+            "name": name, "type": "Default", "isAdmin": False, "roleAttributes": roles,
+            "enrollment": {"ott": True}})
+
     def delete_identity(self, identity_id):
         self.delete(f"{EDGE}/identities/{identity_id}")
 
@@ -98,6 +104,11 @@ class ManagementClient:
         except urllib.error.HTTPError as e:
             if e.code != 404:   # already gone is what we wanted
                 raise
+
+
+def enrollment_token(identity):
+    """The token of an identity still to be enrolled, None once it has been used."""
+    return ((identity.get("enrollment") or {}).get("ott") or {}).get("jwt")
 
 
 class ManagementCollector:
@@ -132,10 +143,11 @@ class ManagementCollector:
 
     def read(self, now, records):
         found = {i["id"]: {"name": i["name"], "roles": i["roleAttributes"] or [],
-                           "admin": bool(i["isAdmin"])}
+                           "admin": bool(i["isAdmin"]), "token": enrollment_token(i)}
                  for i in self.client.get("/identities?limit=500")}
         self.identities.update(found)
-        # Unlike `identities`, without the deleted ones.
+        # Unlike `identities`, without the deleted ones; never saved, so the
+        # enrollment tokens stay in memory only.
         self.present = found
         for identity_id, i in found.items():
             if not self.roles & set(i["roles"]):

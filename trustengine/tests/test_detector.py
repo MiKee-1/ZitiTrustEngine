@@ -17,7 +17,7 @@ CONFIG = {
     "sends_without_reads": {"min_s": 30, "min_circuits": 3},
     "rhythm": {"window_s": 60, "expected_interval_s": 10, "factor": 1.5},
     "second_modbus_connection": {"window_s": 60},
-    "osquery_missing": {"after_s": 100},
+    "osquery_missing": {"after_s": 100, "never_seen_s": 240},
     "posture_contradiction": {"process": "/bin/poller", "modbus_port": "502", "snapshots": 2},
 }
 IP_A, IP_CLONE, IP_ADMIN = "10.19.1.21", "10.19.1.66", "10.19.2.10"
@@ -85,13 +85,15 @@ def poller(start, end, ip=IP_A):
 
 class HealthyGateway(unittest.TestCase):
     def test_no_findings(self):
-        self.assertEqual(run([login(0)] + poller(1, 600), until=600), [])
+        events = [login(0)] + poller(1, 600) + [osquery(t) for t in range(5, 600, 30)]
+        self.assertEqual(run(events, until=600), [])
 
     def test_restart_with_a_new_port_is_normal(self):
         # The old connection is closed before the new one starts.
         events = [login(0)] + poller(1, 300)
         events += [event(301, "modbus_connection_closed", port=40000)]
         events += [read(t + 0.1, port=40001) for t in range(305, 600, 10)]
+        events += [osquery(t) for t in range(5, 600, 30)]
         self.assertEqual(run(events, until=600), [])
 
 
@@ -160,8 +162,18 @@ class SecondConnection(unittest.TestCase):
 
 
 class Osquery(unittest.TestCase):
-    def test_not_missing_before_the_first_snapshot(self):
-        self.assertNotIn("osquery_missing", kinds(run([login(0)] + poller(1, 300), 300)))
+    def test_never_seen(self):
+        found = [f for f in run([login(0)] + poller(1, 300), 300) if f.kind == "osquery_missing"]
+        self.assertEqual([f.cycle for f in found], [250, 260, 270, 280, 290, 300])
+        self.assertEqual((found[0].trust, found[0].details["never_seen"]), (DECLARED, True))
+
+    def test_first_snapshot_later_than_the_gateway(self):
+        events = [login(0)] + poller(1, 300) + [osquery(t) for t in range(156, 300, 30)]
+        self.assertNotIn("osquery_missing", kinds(run(events, 300)))
+
+    def test_never_seen_starts_again_after_a_pause(self):
+        events = [login(0)] + poller(1, 100) + poller(200, 400)
+        self.assertNotIn("osquery_missing", kinds(run(events, 400)))
 
     def test_missing_while_the_identity_is_active(self):
         events = [login(0)] + poller(1, 400) + [osquery(t) for t in range(5, 100, 30)]
