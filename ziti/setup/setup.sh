@@ -46,9 +46,16 @@ if [ "${router_online}" != "1" ]; then
 fi
 echo "[setup] router online."
 
-echo "[setup] edge-router-policy / service-edge-router-policy (single router, serves everything)..."
-ziti edge create edge-router-policy allEdgeRouters --edge-router-roles '#all' --identity-roles '#all' \
+# Only the two roles that need the router, not '#all': the controller checks this
+# policy every time a circuit is opened, while the dial policy is only checked when
+# the client asks for the service. A gateway moved to the #quarantine role by the
+# TrustEngine is so cut off at once, even if its client ignores the change.
+echo "[setup] edge-router-policy / service-edge-router-policy (single router)..."
+ziti edge create edge-router-policy allEdgeRouters --edge-router-roles '#all' \
+  --identity-roles '#gateway,#historian-host' --semantic AnyOf \
   || echo "[setup]   already exists, continuing"
+# also narrows a policy created by an earlier run
+ziti edge update edge-router-policy allEdgeRouters --identity-roles '#gateway,#historian-host'
 ziti edge create service-edge-router-policy allSvcAllRouters --edge-router-roles '#all' --service-roles '#all' \
   || echo "[setup]   already exists, continuing"
 
@@ -63,29 +70,28 @@ mkdir -p /identities
 # openziti/ziti-host image's own entrypoint for ziti-host), which generates its own key.
 # Identities enrolled here with "ziti edge enroll" (RSA keys) failed the tunneler's TLS
 # handshake with the controller's OIDC endpoint; tunneler-enrolled ones (EC keys) work.
+#
+# The role attribute used by the policies is given only at creation: this script runs
+# at every `docker compose up`, and setting it again would undo a quarantine, or fail
+# on an identity deleted by the TrustEngine.
 create_identity() {
-  local name="$1"
+  local name="$1" role="$2"
   local dir="/identities/${name}"
   if [ -f "${dir}/${name}.json" ] || [ -f "${dir}/${name}.jwt" ]; then
     echo "[setup] identity ${name} already created, skipping"
     return
   fi
   mkdir -p "${dir}"
-  echo "[setup] creating identity ${name} (enrollment token only)"
-  ziti edge create identity "${name}" -o "${dir}/${name}.jwt"
+  echo "[setup] creating identity ${name}, role ${role} (enrollment token only)"
+  ziti edge create identity "${name}" --role-attributes "${role}" -o "${dir}/${name}.jwt"
 }
 
-create_identity gateway-a
-create_identity gateway-b
-create_identity ziti-host
+create_identity gateway-a gateway
+create_identity gateway-b gateway
+create_identity ziti-host historian-host
 # ziti-host runs as nobody:ziti (65534:2171) and writes its enrolled identity, a
 # backup and config updates in its directory, so the directory must belong to it.
 chown -R 65534:2171 /identities/ziti-host
-
-echo "[setup] tagging identities with the role attributes used by the policies..."
-ziti edge update identity gateway-a --role-attributes gateway
-ziti edge update identity gateway-b --role-attributes gateway
-ziti edge update identity ziti-host --role-attributes historian-host
 
 echo "[setup] configs for the historian service..."
 ziti edge create config historian-intercept.v1 intercept.v1 \

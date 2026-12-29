@@ -6,6 +6,7 @@ The answers have the fields of the real ones (controller 1.6.19).
 import json
 import threading
 import unittest
+import urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from trustengine.collectors import Record
@@ -44,6 +45,19 @@ class FakeController(BaseHTTPRequestHandler):
         self.server.token = f"SECRET-{self.server.logins}"
         self.answer(200, {"token": self.server.token})
 
+    def do_PATCH(self):
+        s = self.server
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        if self.headers["zt-session"] != s.token:
+            self.answer(401, None)
+        elif self.path in s.missing:
+            self.answer(404, None)
+        else:
+            s.changes.append((self.command, self.path, json.loads(body) if body else None))
+            self.answer(200, {})
+
+    do_DELETE = do_PATCH
+
     def do_GET(self):
         s = self.server
         s.requests.append(self.path)
@@ -55,6 +69,8 @@ class FakeController(BaseHTTPRequestHandler):
             self.answer(200, {"processes": [
                 {"postureCheckId": "c", "isRunning": True, "binaryHash": "h",
                  "lastUpdatedAt": "2026-01-01T00:00:01.000Z"}]})
+        elif self.path.startswith("/fabric/v1/circuits"):
+            self.answer(200, s.circuits)
         else:
             self.answer(200, s.identities)
 
@@ -66,6 +82,7 @@ class ManagementTest(unittest.TestCase):
     def setUp(self):
         s = self.server = HTTPServer(("127.0.0.1", 0), FakeController)
         s.logins, s.token, s.requests = 0, None, []
+        s.changes, s.missing, s.circuits = [], set(), []
         s.identities = [identity("id-a", "gateway-a", ["gateway"]),
                         identity("id-0", "Default Admin", admin=True)]
         s.denials = [denial(1)]
@@ -115,6 +132,35 @@ class ManagementTest(unittest.TestCase):
         self.collector.poll(T0 + 20)
         self.assertEqual(self.server.logins, 2)
         self.assertIsNone(self.collector.error)
+
+    def test_changes(self):
+        client = self.collector.client
+        client.set_roles("id-a", ["quarantine"])
+        client.close_circuit("c1")
+        client.delete_identity("id-a")
+        self.assertEqual(self.server.changes, [
+            ("PATCH", "/edge/management/v1/identities/id-a", {"roleAttributes": ["quarantine"]}),
+            ("DELETE", "/fabric/v1/circuits/c1", {"immediate": True}),
+            ("DELETE", "/edge/management/v1/identities/id-a", None)])
+
+    def test_change_after_the_session_expired_is_done_once(self):
+        client = self.collector.client
+        client.login()
+        self.server.token = "gone"
+        client.set_roles("id-a", ["quarantine"])
+        self.assertEqual((len(self.server.changes), self.server.logins), (1, 2))
+
+    def test_deleting_what_is_already_gone_is_not_an_error(self):
+        self.server.missing = {"/edge/management/v1/identities/id-a"}
+        self.collector.client.delete_identity("id-a")
+        with self.assertRaises(urllib.error.HTTPError):
+            self.collector.client.set_roles("id-a", ["quarantine"])
+
+    def test_open_circuits_are_those_of_the_identity(self):
+        self.server.circuits = [{"id": "c1", "tags": {"clientId": "id-a"}},
+                                {"id": "c2", "tags": {"clientId": "id-b"}},
+                                {"id": "c3", "tags": None}]
+        self.assertEqual(self.collector.client.open_circuits("id-a"), ["c1"])
 
     def test_an_unreachable_api_is_reported_not_raised(self):
         self.collector.poll(T0)

@@ -4,8 +4,8 @@ An external TrustEngine for OpenZiti in an OT/IT context
 (gateways that poll a Modbus server and write to a historian).
 
 Current state: the full lab, and a TrustEngine (`trustengine/`) that runs
-in it as a container, reads the sources live and decides trust levels, but
-only observes: it does not act on OpenZiti yet. Two isolated
+in it as a container, reads the sources live, decides trust levels and
+applies them on OpenZiti (quarantine, block). Two isolated
 networks (`ot`, `it`) bridged only by the Ziti overlay; a synthetic Modbus
 server (`plc`); two gateways, each running `ziti-edge-tunnel`, a polling
 loop and `osqueryd`; a historian reachable only as a Ziti service, guarded
@@ -198,18 +198,21 @@ new id.
 ## TrustEngine
 
 `trustengine/` (Python standard library only) is being built in steps. So
-far it reads the log sources, finds the relevant facts and decides a trust
-level per gateway, keeping its state in SQLite; it does not act on OpenZiti
-yet. It runs live, as the `trustengine` container, or on the logs of an
+far it reads the log sources, finds the relevant facts, decides a trust
+level per gateway and applies it on OpenZiti, keeping its state in SQLite.
+It runs live, as the `trustengine` container, or on the logs of an
 archived run.
 
 - `collectors.py`: one per source (controller events, controller log,
   Zeek's `modbus.log` and `conn.log`, osquery), reading only the new lines;
-- `management.py`: the Edge Management API, read only: identities with their
-  roles, declared posture, dials denied by the posture check;
+- `management.py`: the controller's management API. The collector reads
+  identities with their roles, declared posture and dials denied by the posture
+  check; the client also has the calls that change roles, close circuits and
+  delete identities;
 - `identities.py`: the list of identities, shared by every component;
-- `correlator.py`: which identity is behind an IP, by the same rules as
-  `analysis/ip_identity.py`, updated event by event;
+- `correlator.py`: which identity is behind an IP, updated event by event. Unlike
+  `analysis/ip_identity.py`, a gateway that goes offline keeps its IP until
+  another identity logs in from it;
 - `normalizer.py`: common format, time order, attribution. Each event is
   marked as observed (recorded outside the gateway) or declared (osquery,
   posture, denied dials);
@@ -222,6 +225,9 @@ archived run.
   or alerts, thresholds and actions are all in the policy file;
 - `store.py`: facts, decisions, current levels and the state of every
   component, so a restart goes on from where it stopped;
+- `actuator.py`: in every cycle compares the levels with the controller and acts on
+  the difference. Quarantine: role `#gateway` replaced by `#quarantine`, open
+  circuits closed. Blocked: identity deleted;
 - `engine.py`: the polling cycle tying them together;
 - `live.py`: the loop on the real clock, run by the container;
 - `replay.py`: replays the logs of a run with a simulated clock.
@@ -233,7 +239,13 @@ Every line read becomes an event or is counted as discarded, with a reason.
 The `trustengine` service starts with the stack, on the `it` network only.
 It mounts just its log sources, read-only, and checks the controller's
 certificate with the CA that `ziti-setup` saves for it. A cycle runs every
-10 s. Its log has one line per new fact and per decision:
+10 s. Its log has one line per new fact, decision and action.
+
+`TRUSTENGINE_MODE` in `.env` is `active`, or `observe` to only record the
+decisions. A state belongs to the mode it was created in: change it after a
+`down -v`. Quarantine and block are not left automatically, and there is no
+admin interface yet: for now the way out is a `down -v`.
+
 
 ```sh
 docker compose logs -f trustengine
@@ -241,7 +253,7 @@ docker compose up -d --build --no-deps trustengine    # after changing its code
 docker compose cp trustengine:/state/trustengine.sqlite <file.sqlite>  # copy of its state
 ```
 
-The state (facts, decisions, levels) is on the `trustengine-state` volume:
+The state (facts, decisions, actions, levels) is on the `trustengine-state` volume:
 it survives restarts, and `down -v` deletes it together with the identities
 it is about. After a stop the backlog in the logs is gone through one cycle
 at a time; at the very first start older logs only tell which IP belongs to

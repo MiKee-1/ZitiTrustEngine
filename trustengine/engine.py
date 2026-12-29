@@ -6,9 +6,10 @@ Each cycle:
   3. the detector finds the facts;
   4. the evaluator applies the policy and decides the levels;
   5. the store saves facts, decisions and the state of every component,
-     so a restart goes on from here.
+     so a restart goes on from here;
+  6. in active mode, the actuator makes OpenZiti match the levels.
 
-No action is taken on OpenZiti yet: the decisions are only recorded.
+On an archived run there is nothing to act on: the decisions are only recorded.
 
 trustengine.live runs it on the lab. To run it on an archived run, from the repo root:
 
@@ -40,19 +41,28 @@ QUIET_S = 600
 
 class Engine:
     def __init__(self, logs_dir, identities, policy, store_path, delay=DEFAULT_DELAY,
-                 management=None):
-        """identities: an Identities, kept up to date by `management` if there is one."""
+                 management=None, actuator=None):
+        """identities: an Identities, kept up to date by `management` if there is one.
+
+        actuator: None to only observe.
+        """
+        self.identities = identities
+        self.actuator = actuator
         self.management = management
         self.collectors = make_collectors(logs_dir)
         self.normalizer = Normalizer(identities.names, delay)
         self.detector = Detector(policy["detector"], identities.admins)
         self.evaluator = Evaluator(policy, identities.roles)
         self.store = Store(store_path)
+        self.store.check_mode("observe" if actuator is None else "active")
         # Everything that has to survive a restart, by name.
         self.components = {c.source: c for c in self.collectors}
         if management is not None:
             self.components[management.source] = management
-        self.components |= {"identities": identities, "normalizer": self.normalizer, "detector": self.detector, "evaluator": self.evaluator}
+        if actuator is not None:
+            self.components["actuator"] = actuator
+        self.components |= {"identities": identities, "normalizer": self.normalizer,
+                            "detector": self.detector, "evaluator": self.evaluator}
 
     def resume(self):
         """Restores the last checkpoint; returns its cycle time, or None if there is none."""
@@ -104,8 +114,22 @@ class Engine:
         events = self.normalizer.release(now)
         findings = self.detector.cycle(now, events)
         decisions, alerts = self.evaluator.cycle(now, findings)
+        if self.actuator is not None:
+            self.actuator.note(decisions, self.identities.names)
         self.store.save_cycle(now, findings, self.evaluator.classify, decisions, self.components)
         return events, findings, decisions, alerts
+
+    def act(self):
+        """Applies the current levels to OpenZiti; returns the actions.
+
+        Once per reading of the controller, after the last cycle: the levels
+        passed through while catching up on a backlog are not applied.
+        """
+        if self.actuator is None:
+            return []
+        actions = self.actuator.act(self.evaluator.level_of, self.management.present)
+        self.store.save_actions(actions)
+        return actions
 
     def close(self):
         self.store.close()

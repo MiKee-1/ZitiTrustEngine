@@ -19,27 +19,48 @@ class CorrelatorTest(unittest.TestCase):
     def test_ip_without_a_login_is_unknown(self):
         self.assertEqual(self.c.identities(IP_A), [])
 
-    def test_login_binds_and_offline_releases(self):
+    def test_gateway_back_online_without_a_login_keeps_its_ip(self):
+        # Seen live: no access to the router, offline, access back, online.
         self.c.login("id-a", IP_A, "login-1")
         self.c.login("id-b", IP_B, "login-2")
         self.assertEqual(self.c.identities(IP_A), ["id-a"])
         self.c.offline("id-a")
-        self.assertEqual(self.c.identities(IP_A), [])
+        self.assertEqual(self.c.identities(IP_A), ["id-a"])
+        self.c.online("id-a")
+        self.assertEqual(self.c.identities(IP_A), ["id-a"])
         self.assertEqual(self.c.identities(IP_B), ["id-b"])
+
+    def test_login_takes_the_ip_of_an_offline_identity(self):
+        self.c.login("id-a", IP_A, "login-1")
+        self.c.offline("id-a")
+        self.c.login("id-b", IP_A, "login-2")
+        self.assertEqual(self.c.identities(IP_A), ["id-b"])
+
+    def test_login_does_not_take_the_ip_of_an_identity_back_online(self):
+        self.c.login("id-a", IP_A, "login-1")
+        self.c.offline("id-a")
+        self.c.online("id-a")
+        self.c.login("id-b", IP_A, "login-2")
+        self.assertEqual(self.c.identities(IP_A), ["id-a", "id-b"])
+
+    def test_offline_survives_a_restart(self):
+        self.c.login("id-a", IP_A, "login-1")
+        self.c.offline("id-a")
+        restarted = Correlator(NAMES)
+        restarted.from_state(self.c.to_state())
+        restarted.login("id-b", IP_A, "login-2")
+        self.assertEqual(restarted.identities(IP_A), ["id-b"])
 
     def test_two_identities_behind_one_ip(self):
         self.c.login("id-a", IP_A, "login-1")
         self.c.login("id-b", IP_A, "login-2")
         self.assertEqual(self.c.identities(IP_A), ["id-a", "id-b"])
 
-    def test_clone_holds_a_second_ip_until_the_identity_is_offline(self):
+    def test_clone_holds_a_second_ip(self):
         self.c.login("id-a", IP_A, "login-1")
         self.c.login("id-a", IP_CLONE, "login-2")
         self.assertEqual(self.c.identities(IP_A), ["id-a"])
         self.assertEqual(self.c.identities(IP_CLONE), ["id-a"])
-        self.c.offline("id-a")
-        self.assertEqual(self.c.identities(IP_A), [])
-        self.assertEqual(self.c.identities(IP_CLONE), [])
 
     def test_same_gateway_under_a_new_id_replaces_the_old_one(self):
         self.c.login("id-a", IP_A, "login-1")

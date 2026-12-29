@@ -1,9 +1,8 @@
 """Normalizer on hand-written records.
 
 These cover what the archived runs do not contain: Modbus from unknown or
-shared IPs, late records, failed logins of a gateway. The field names of the
-"identity disabled" line follow the wrong-password one, the only failed login
-available in JSON: to be checked against a real line.
+shared IPs, late records, failed logins of a gateway. The fields of the failed
+logins are those of real lines (controller 1.6.19).
 """
 
 import unittest
@@ -84,11 +83,11 @@ class NormalizerTest(unittest.TestCase):
         self.assertEqual((shared.identity, shared.attribution), (None, "ambiguous"))
         self.assertEqual(shared.details["candidates"], ["gateway-a", "gateway-b"])
 
-    def test_offline_ends_the_attribution(self):
+    def test_offline_keeps_the_attribution(self):
         last = self.events(login(1, "id-a", IP_A),
                            controller(2, "sdk", "sdk-offline", identity_id="id-a"),
                            modbus(3, IP_A))[-1]
-        self.assertEqual(last.attribution, "unknown")
+        self.assertEqual((last.attribution, last.identity), ("resolved", "gateway-a"))
 
     def test_circuit_has_the_ip_of_its_own_login(self):
         opened = self.events(
@@ -122,10 +121,15 @@ class NormalizerTest(unittest.TestCase):
             return Record("controller-log", "controller/controller.log", 1,
                           {"time": at(second), **fields})
         disabled, deleted = self.events(
-            log(1, msg="authentication failed, identity is disabled", identityId="id-a"),
-            log(2, msg="failed to find authenticator by fingerprint", fingerprint="ab"),
+            log(1, msg="authentication failed, identity is disabled (disabledAt: "
+                "2026-12-28T15:54:02Z, disabledUntil: forever)", identityId="id-a",
+                changeContext={"src.remote": f"{IP_A}:35556"}),
+            log(2, msg="failed to find authenticator by fingerprint", fingerprint="ab",
+                changeContext={"src.remote": f"{IP_B}:49898"}),
             log(3, msg="something else"))
         self.assertEqual((disabled.type, disabled.identity), ("login_failed", "gateway-a"))
+        self.assertEqual((disabled.ip, disabled.details["port"]), (IP_A, 35556))
+        self.assertEqual(deleted.ip, IP_B)
         self.assertEqual((deleted.attribution, deleted.details["fingerprint"]), ("unknown", "ab"))
 
     def test_osquery_identity_is_the_directory_not_the_declared_host(self):

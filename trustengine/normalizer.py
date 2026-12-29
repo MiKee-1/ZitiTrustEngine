@@ -32,8 +32,8 @@ DEFAULT_DELAY = 2.0
 MAX_AHEAD = 60.0
 MODBUS_PORT = "502"
 
-# Messages of the controller's process log about failed logins, which never
-# appear among its events.
+# How the messages of the controller's process log about failed logins start
+# (some go on with dates). Failed logins never appear among its events.
 LOGIN_FAILURES = {
     "authentication failed, identity is disabled": "identity disabled",
     "failed to find authenticator by fingerprint": "unknown certificate",
@@ -139,6 +139,8 @@ class Normalizer:
             self.correlator.login(draft.identity_id, draft.ip, d["login_id"])
         elif draft.type == "identity_offline":
             self.correlator.offline(draft.identity_id)
+        elif draft.type == "identity_online":
+            self.correlator.online(draft.identity_id)
         elif draft.type == "service_session_opened":
             self.correlator.service_session(d["session_id"], d["login_id"])
         elif draft.type == "circuit_opened":
@@ -229,10 +231,13 @@ def parse_controller_event(record):
 
 def parse_controller_log(record):
     e = record.data
-    reason = LOGIN_FAILURES.get(e.get("msg"))
+    reason = next((r for start, r in LOGIN_FAILURES.items()
+                   if e.get("msg", "").startswith(start)), None)
     if reason is None:
         raise Discard("not about a failed login")
-    ip, port = split_address(e["remote"]) if "remote" in e else (None, None)
+    # A refused login has the address in its context, a failed handshake outside.
+    remote = e.get("remote") or e.get("changeContext", {}).get("src.remote")
+    ip, port = split_address(remote) if remote else (None, None)
     details = {"reason": reason, "port": port}
     details |= {k: e[k] for k in ("error", "fingerprint", "username") if k in e}
     return Draft(parse_time(e["time"]), "login_failed", identity_id=e.get("identityId"),
