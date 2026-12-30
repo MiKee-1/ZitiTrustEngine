@@ -20,11 +20,14 @@ Seconds from the start of the attack (its first action in the ground truth):
               combined evidence, the cycle that found the first of its signals
   decision    cycle that decided the quarantine
   action      role changed on the controller
-  denied      start of the first send denied after the action. Sends are 10 s
-              apart (3 s for the fast clone), so access may have ended earlier
+  denied      start of the first send denied after the action, among the senders
+              that had access before it: a clone whose tunneler was not ready yet
+              had none to lose. Sends are 10 s apart (3 s for the fast clone), so
+              access may have ended earlier
   block       cycle that decided the block
 
-"late" counts the sends that still went through after the action.
+"late" counts the sends that still went through after the action, "stolen" all
+those of the attacker that reached the historian.
 
 A false positive is a level that gets worse when nothing explains it: on a
 gateway that is not the target, or outside the attack. The run is also marked
@@ -183,10 +186,14 @@ def measure(out, db, run_dir, logs, target, scenario, began, attack, over):
     out["action"] = acted - attack
 
     # The attacker's sends too: the identity is one, so is its access.
-    paths = [logs[target]] + [p for suffix in ("posts", "clone-poller", "second-poller")
-                              for p in run_dir.glob(f"runs/*.{suffix}.log")]
-    after = sorted(s for p in paths for s in read_sends(p) if s[0] >= acted)
-    out["late"] = sum(granted for _, granted in after)
+    attacker = [read_sends(p) for suffix in ("posts", "clone-poller", "second-poller")
+                for p in run_dir.glob(f"runs/*.{suffix}.log")]
+    out["stolen"] = sum(granted for sends in attacker for _, granted in sends)
+    senders = [[s for s in read_sends(logs[target]) if s[0] >= began], *attacker]
+    out["late"] = sum(granted for sends in senders for start, granted in sends if start >= acted)
+    after = sorted(s for sends in senders
+                   if any(granted for start, granted in sends if start < acted)
+                   for s in sends if s[0] >= acted)
     denied = next((start for start, granted in after if not granted), None)
     if denied is None:
         out["problems"].append("no send was denied")
@@ -205,10 +212,10 @@ def main():
     args = ap.parse_args()
     rows = [analyse(r) for r in args.runs]
 
-    print(f"{'run':44}{'outcome':12}" + "".join(f"{s:>10}" for s in STEPS) + f"{'late':>6}")
+    print(f"{'run':44}{'outcome':12}" + "".join(f"{s:>10}" for s in STEPS) + f"{'late':>6}{'stolen':>8}")
     for r in rows:
         print(f"{r['run']:44}{r.get('outcome', '-'):12}"
-              + "".join(f"{show(r.get(s)):>10}" for s in STEPS) + f"{r.get('late', '-'):>6}")
+              + "".join(f"{show(r.get(s)):>10}" for s in STEPS) + f"{r.get('late', '-'):>6}{r.get('stolen', '-'):>8}")
         for p in r["problems"]:
             print(f"    PROBLEM {p}")
         for p in r["false_positives"]:
@@ -230,10 +237,10 @@ def main():
     if args.csv:
         with open(args.csv, "w", newline="") as f:
             w = csv.writer(f)
-            w.writerow(["run", "scenario", "outcome", *STEPS, "late", "false_positives", "problems"])
+            w.writerow(["run", "scenario", "outcome", *STEPS, "late", "stolen", "false_positives", "problems"])
             for r in rows:
                 w.writerow([r["run"], r["scenario"], r.get("outcome", ""),
-                            *(f"{r[s]:.3f}" if s in r else "" for s in STEPS), r.get("late", ""),
+                            *(f"{r[s]:.3f}" if s in r else "" for s in STEPS), r.get("late", ""), r.get("stolen", ""),
                             len(r["false_positives"]), "; ".join(r["problems"])])
     sys.exit(1 if any(r["problems"] or r["false_positives"] for r in rows) else 0)
 

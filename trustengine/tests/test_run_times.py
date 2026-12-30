@@ -27,7 +27,7 @@ class RunTimes(unittest.TestCase):
     def write(self, scenario, target, decisions, actions=(), denied_from=None, silent=(0, 0)):
         """A run of 400 s, attack from 100 to 300; times are seconds from its start."""
         runs = self.dir / "runs"
-        runs.mkdir()
+        runs.mkdir(exist_ok=True)
         events = [(0, "run-start", {"scenario": scenario, "target": target, "dirty": "no"}),
                   (100, "phase-start", {"phase": "attack"}), (100, "action", {}),
                   (300, "phase-end", {"phase": "attack"}), (400, "run-end", {})]
@@ -70,6 +70,16 @@ class RunTimes(unittest.TestCase):
         r = self.writes(denied_from=135)
         self.assertEqual(r["late"], 2)
         self.assertAlmostEqual(r["denied"], 35, places=2)
+
+    def test_a_clone_that_never_had_access_has_none_to_lose(self):
+        # Its sends fail from the start: the first denied one is the gateway's.
+        (self.dir / "runs").mkdir()
+        with open(self.dir / "runs" / "r.clone-poller.log", "w") as f:
+            for t in (105, 111, 114):
+                f.write(f"{utc(T0 + t)} gateway-a read=1 post=- 10ms post failed: ConnectionError\n")
+        r = self.writes(denied_from=115)
+        self.assertAlmostEqual(r["denied"], 15, places=2)
+        self.assertEqual(r["stolen"], 0)
 
     def test_access_never_lost_is_a_problem(self):
         self.assertIn("no send was denied", self.writes()["problems"])
