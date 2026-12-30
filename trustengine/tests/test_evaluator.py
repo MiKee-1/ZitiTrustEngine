@@ -55,6 +55,12 @@ class Hard(unittest.TestCase):
         facts = {t: [fact("modbus_write", t)] for t in range(50, 400, 30)}
         self.assertEqual(levels(run(facts, CYCLES)), [(50, QUARANTINE), (140, BLOCKED)])
 
+    def test_block_does_not_depend_on_the_jitter_of_the_cycles(self):
+        # New hard evidence six cycles apart, a hair less than 60 s.
+        cycles = [50, 80, 109.9998, 139.9998]
+        facts = {t: [fact("modbus_write", t)] for t in cycles}
+        self.assertEqual(levels(run(facts, cycles)), [(50, QUARANTINE), (139.9998, BLOCKED)])
+
     def test_facts_still_count_after_the_role_became_quarantine(self):
         roles = {"gateway-a": ["gateway"]}
         evaluator = Evaluator(POLICY, roles)
