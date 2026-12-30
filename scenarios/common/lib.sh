@@ -25,6 +25,9 @@
 #     to logs/runs/<run id>.sqlite and .trustengine.log: the state is on a
 #     volume, which `down -v` deletes.
 #
+# A scenario that also defines final_attack gets a fourth phase, "final", after
+# normal-after.
+#
 # The ground truth is the label the TrustEngine will be checked against,
 # not one of its sources.
 #
@@ -233,6 +236,15 @@ run_scenario() {
   event phase-start phase=normal-after
   phase_wait "$NORMAL_AFTER"
   event phase-end phase=normal-after
+
+  if declare -F final_attack > /dev/null; then
+    event phase-start phase=final
+    IN_ATTACK=1
+    final_attack
+    attack_stop
+    IN_ATTACK=0
+    event phase-end phase=final
+  fi
 
   trap - INT TERM
   analysis/posture_status.sh
