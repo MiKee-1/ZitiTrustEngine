@@ -22,14 +22,16 @@ WRITE_REGISTER="${WRITE_REGISTER:-1}"
 WRITE_INTERVAL="${WRITE_INTERVAL:-30}"
 
 attack_start() {
+  local t
   event plc-registers values="$(plc_registers)"
   docker compose cp "$SCENARIO_DIR/modbus_writer.py" "$TARGET":/tmp/modbus_writer.py
+  t=$(lab_now)   # before the start: the first write comes at once
   # outlives the phase on purpose (+60 s): attack_stop stops it
   docker compose exec -T "$TARGET" python /tmp/modbus_writer.py \
     "$((ATTACK + 60))" "$WRITE_INTERVAL" "$WRITE_REGISTER" \
     < /dev/null > "$RUNS_DIR/$RUN_ID.writes.log" &
   WRITER_JOB=$!
-  event action what="modbus writer started" gateway="$TARGET" log="$RUN_ID.writes.log"
+  event_at "$t" action what="modbus writer started" gateway="$TARGET" log="$RUN_ID.writes.log"
 }
 
 attack_stop() {

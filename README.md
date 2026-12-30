@@ -120,6 +120,7 @@ scenarios/write-tampered-poller/run.sh    # scenario 2: Modbus writes from the t
 scenarios/write-separate-process/run.sh   # scenario 2: Modbus writes from a separate process
 scenarios/fake-poller/run.sh              # scenario 3: declared posture in order, osquery tells otherwise
 scenarios/cloned-identity/run.sh          # scenario 1: gateway-a's identity used in parallel from another machine
+scenarios/second-poller/run.sh            # gateway-a's identity used twice from the same IP: combined evidence
 ```
 
 One directory per scenario under `scenarios/`, holding its `run.sh` and
@@ -130,8 +131,9 @@ Every run has three timed phases, `normal-before`, `attack` and
 `normal-after` (300, 600 and 300 s by default; set `NORMAL_BEFORE`,
 `ATTACK`, `NORMAL_AFTER` to change them). The scripts never start or stop
 the stack; they check that the polling loop and osquery are running on
-both gateways (started by the entrypoint) and wait for a successful post
-first. Scenarios that restart the polling loop start it the same way as by
+both gateways (started by the entrypoint), wait for a successful post and
+check that the TrustEngine is in active mode with both gateways trusted: a run
+starts from a `docker compose down -v`. Scenarios that restart the polling loop start it the same way as by
 hand above, so that the restarted one has the same parent process.
 
 The ground truth of each run is `logs/runs/<run id>.jsonl`: one JSON line
@@ -139,12 +141,15 @@ per event (run start with its parameters and the code commit, phase
 boundaries, attack actions), timed by the lab's own clock. It is the label
 to check the TrustEngine against, not one of its sources. Commit before a
 run: uncommitted changes are recorded as `dirty`. Identity names are exported
-before the first phase and the posture data after the last one.
+before the first phase and the posture data after the last one. The
+TrustEngine's state and output are saved as `logs/runs/<run id>.sqlite` and
+`.trustengine.log`, since `down -v` deletes the state.
 
 `poller-stopped` copies `probe.py` into the gateway: it dials the
 historian every second during the attack phase, so the moment the posture
 check starts denying shows up in `logs/runs/<run id>.probe.log` and in the
-denied dials of the posture export.
+denied dials of the posture export. The probe itself is an anomaly for the
+TrustEngine (too many circuits): `PROBE=no` leaves it out.
 
 The scenario 2 runs write holding register 1 of the `plc` during the
 attack phase, in two variants: `write-tampered-poller`, where the gateway's
@@ -177,8 +182,18 @@ container is removed, along with its copy of the identity. The clone's
 polling loop and tunneler output go to
 `logs/runs/<run id>.clone-poller.log` and `.clone-tunnel.log`.
 
+The `second-poller` run starts a second polling loop on the gateway, next to
+the real one, with its own Modbus connection and the same tunneler: what a
+clone behind the gateway's own IP looks like. No hard evidence, only two soft
+signals that last. Its output goes to `logs/runs/<run id>.second-poller.log`.
+
 After each run, stop the lab and move `logs/` aside before the next one,
-so that every run has its own set of logs.
+so that every run has its own set of logs. The reaction times of one or more
+runs, and the false positives:
+
+```sh
+python3 -m analysis.run_times <run>... [--csv times.csv]
+```
 
 ## IP to identity correlation
 
@@ -303,7 +318,9 @@ python3 -m trustengine.tests.compare_ip_identity <run>     # check against ip_id
 ```
 
 The state file must be outside the run directory, which is never written
-to. Only `check_archives` reads a run's ground truth (`runs/`).
+to. Only `check_archives` and `analysis/run_times.py` read a run's ground truth
+(`runs/`). `check_archives` expects the outcomes of runs made without the
+actuator, where nothing stops the attack.
 
 ## Logs
 
@@ -318,7 +335,7 @@ All runtime output lands in `logs/` (gitignored):
 | `logs/poller/<gateway>/` | one line per polling cycle |
 | `logs/posture/` | `posture_status.sh` exports |
 | `logs/identities/` | `export_identities.sh` exports |
-| `logs/runs/` | scenario runs: ground truth (`<run id>.jsonl`) and probe output |
+| `logs/runs/` | scenario runs: ground truth (`<run id>.jsonl`), the attacker's output, the TrustEngine's state and output |
 
 The historian's own data (readings and a log of every request) is in the
 `historian-data` volume.

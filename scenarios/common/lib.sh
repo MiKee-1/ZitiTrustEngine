@@ -12,13 +12,18 @@
 #     that the polling loop and osqueryd, started by each gateway's
 #     entrypoint, are running, and waits for each gateway's last poll to be
 #     a successful post;
+#   - checks that the TrustEngine is running in active mode and trusts both
+#     gateways: a level left by an earlier attack would spoil the run;
 #   - exports the identity names before the first phase and the posture
 #     data after the last one (analysis/), outside the phases: both log in
 #     as admin on the controller;
 #   - writes the ground truth of the run to logs/runs/<run id>.jsonl, one
 #     JSON line per event (phase boundaries, attack actions) with its UTC
 #     time taken from the lab's own clock, inside a container, so that it
-#     lines up with the log sources.
+#     lines up with the log sources;
+#   - saves the TrustEngine's state (decisions, facts, actions) and its output
+#     to logs/runs/<run id>.sqlite and .trustengine.log: the state is on a
+#     volume, which `down -v` deletes.
 #
 # The ground truth is the label the TrustEngine will be checked against,
 # not one of its sources.
@@ -40,7 +45,7 @@ ATTACK="${ATTACK:-600}"
 NORMAL_AFTER="${NORMAL_AFTER:-300}"
 
 GATEWAYS="gateway-a gateway-b"
-SERVICES="ziti-controller ziti-router ziti-host historian plc zeek $GATEWAYS"
+SERVICES="ziti-controller ziti-router ziti-host historian plc zeek trustengine $GATEWAYS"
 POLLER_PID=/run/poller.pid
 OSQUERY_PID=/var/osquery/osqueryd.pidfile
 RUNS_DIR=logs/runs
@@ -120,6 +125,42 @@ wait_post_ok() {
   exit 1
 }
 
+# exits unless the TrustEngine is cycling, in active mode, with every gateway
+# trusted
+check_trustengine() {
+  docker compose exec -T trustengine python - $GATEWAYS <<'PY' || exit 1
+import sqlite3, sys, time
+db = sqlite3.connect("file:/state/trustengine.sqlite?mode=ro", uri=True)
+[mode] = db.execute("SELECT mode FROM mode").fetchone()
+[last] = db.execute("SELECT MAX(cycle) FROM checkpoint").fetchone()
+if mode != "active":
+    sys.exit(f"the TrustEngine is in {mode} mode, not active: see .env")
+if last is None or time.time() - last > 30:
+    sys.exit("the TrustEngine has not finished a cycle in the last 30 s")
+for gateway, level in db.execute("SELECT identity, level FROM levels"):
+    if gateway in sys.argv[1:] and level != 0:
+        sys.exit(f"{gateway} is not trusted (level {level}): start again from `docker compose down -v`")
+PY
+}
+
+# copies the TrustEngine's state and output next to the ground truth. A
+# failure is reported but does not stop the run: its logs are still good.
+save_trustengine() {
+  local out="$RUNS_DIR/$RUN_ID"
+  # SQLite's own backup: a consistent copy even in the middle of a cycle
+  if docker compose exec -T trustengine python -c '
+import sqlite3, sys
+copy = sqlite3.connect(":memory:")
+sqlite3.connect("file:/state/trustengine.sqlite?mode=ro", uri=True).backup(copy)
+sys.stdout.buffer.write(copy.serialize())' > "$out.sqlite"; then
+    event trustengine-state-saved file="$RUN_ID.sqlite"
+  else
+    rm -f "$out.sqlite"
+    echo "the TrustEngine's state was not saved" >&2
+  fi
+  docker compose logs --no-log-prefix trustengine > "$out.trustengine.log" 2>&1 || true
+}
+
 preflight() {
   local up s g
   up=$(docker compose ps --status running --services | tr -d '\r')
@@ -133,6 +174,7 @@ preflight() {
     running "$g" "$POLLER_PID" || { echo "$g: polling loop is not running, see its log in logs/poller/$g/" >&2; exit 1; }
   done
   for g in $GATEWAYS; do wait_post_ok "$g"; done
+  check_trustengine
 }
 
 # phase_wait <seconds>: sleeps, telling when the wait ends
@@ -147,6 +189,7 @@ on_abort() {
   if [ "$IN_ATTACK" = 1 ]; then
     attack_stop || true
   fi
+  save_trustengine
   event run-aborted
   exit 130
 }
@@ -194,6 +237,7 @@ run_scenario() {
   trap - INT TERM
   analysis/posture_status.sh
   event posture-exported
+  save_trustengine
   event run-end
   echo "done: stop the lab and archive logs/ before the next run"
 }
