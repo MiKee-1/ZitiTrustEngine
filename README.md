@@ -121,6 +121,7 @@ scenarios/write-separate-process/run.sh   # scenario 2: Modbus writes from a sep
 scenarios/fake-poller/run.sh              # scenario 3: declared posture in order, osquery tells otherwise
 scenarios/cloned-identity/run.sh          # scenario 1: gateway-a's identity used in parallel from another machine
 scenarios/second-poller/run.sh            # gateway-a's identity used twice from the same IP: combined evidence
+scenarios/recovery/run.sh                 # both gateways attacked, restored, then watched for hours
 ```
 
 One directory per scenario under `scenarios/`, holding its `run.sh` and
@@ -186,6 +187,13 @@ The `second-poller` run starts a second polling loop on the gateway, next to
 the real one, with its own Modbus connection and the same tunneler: what a
 clone behind the gateway's own IP looks like. No hard evidence, only two soft
 signals that last. Its output goes to `logs/runs/<run id>.second-poller.log`.
+
+The `recovery` run is about what comes after an attack. Following a long quiet
+period, gateway-a is quarantined and gateway-b blocked by Modbus writes; both are
+restored through the admin interface, as the administrator would, and gateway-b
+enrolls again. Then hours with nothing going on, and one last write from each
+gateway, to check that they are still watched. Its times come from
+`python3 -m analysis.recovery_times <run>...`.
 
 After each run, stop the lab and move `logs/` aside before the next one,
 so that every run has its own set of logs. The reaction times of one or more
@@ -318,8 +326,8 @@ python3 -m trustengine.tests.compare_ip_identity <run>     # check against ip_id
 ```
 
 The state file must be outside the run directory, which is never written
-to. Only `check_archives` and `analysis/run_times.py` read a run's ground truth
-(`runs/`). `check_archives` expects the outcomes of runs made without the
+to. Only `check_archives` and the scripts `run_times.py` and `recovery_times.py`
+in `analysis/` read a run's ground truth (`runs/`). `check_archives` expects the outcomes of runs made without the
 actuator, where nothing stops the attack.
 
 ## Logs
