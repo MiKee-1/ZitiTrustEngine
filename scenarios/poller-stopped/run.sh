@@ -12,15 +12,20 @@
 # dial. At the end of the phase the loop is started again (its first cycle
 # is denied, as on every start).
 #
+# The probe is a second client of the historian: with it the TrustEngine sees
+# too many circuits and holds the gateway suspect. PROBE=no leaves it out, to
+# see what a stopped loop looks like on its own.
+#
 #   scenarios/poller-stopped/run.sh        # TARGET=gateway-b for the other one
+#   PROBE=no scenarios/poller-stopped/run.sh
 source "$(dirname "$0")/../common/lib.sh"
 
 TARGET="${TARGET:-gateway-a}"
+PROBE="${PROBE:-yes}"
 PROBE_INTERVAL="${PROBE_INTERVAL:-1}"
 PROBE_LEAD="${PROBE_LEAD:-10}"
 
-attack_start() {
-  local t
+start_probe() {
   docker compose cp "$SCENARIO_DIR/probe.py" "$TARGET":/tmp/probe.py
   # outlives the phase on purpose (+60 s): attack_stop stops it
   docker compose exec -T "$TARGET" python /tmp/probe.py \
@@ -29,20 +34,29 @@ attack_start() {
   PROBE_JOB=$!
   event action what="probe started" gateway="$TARGET" log="$RUN_ID.probe.log"
   sleep "$PROBE_LEAD"
+}
+
+stop_probe() {
+  docker compose exec -T "$TARGET" sh -c \
+    'kill $(cat /tmp/probe.pid) 2>/dev/null; rm -f /tmp/probe.py /tmp/probe.pid' || true
+  wait "${PROBE_JOB:-}" 2>/dev/null || true
+  event action what="probe stopped" gateway="$TARGET"
+}
+
+attack_start() {
+  local t
+  if [ "$PROBE" = yes ]; then start_probe; fi
   t=$(lab_do "$TARGET" "kill \$(cat $POLLER_PID)")
   event_at "$t" action what="polling loop stopped" gateway="$TARGET"
 }
 
 attack_stop() {
   local t
-  docker compose exec -T "$TARGET" sh -c \
-    'kill $(cat /tmp/probe.pid) 2>/dev/null; rm -f /tmp/probe.py /tmp/probe.pid' || true
-  wait "${PROBE_JOB:-}" 2>/dev/null || true
-  event action what="probe stopped" gateway="$TARGET"
+  if [ "$PROBE" = yes ]; then stop_probe; fi
   t=$(lab_do "$TARGET" "$START_POLLER")
   event_at "$t" action what="polling loop started" gateway="$TARGET"
 }
 
 run_scenario poller-stopped "$TARGET" \
   "reference case: polling loop stopped, the process posture check denies the dials" \
-  probe_interval_s="$PROBE_INTERVAL" probe_lead_s="$PROBE_LEAD"
+  probe="$PROBE" probe_interval_s="$PROBE_INTERVAL" probe_lead_s="$PROBE_LEAD"
