@@ -6,6 +6,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from html import unescape
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlencode
@@ -91,6 +92,19 @@ class AdminTest(unittest.TestCase):
         self.assertEqual(self.call("/token?gateway=gateway-b"), (200, "JWT-B"))
         for name in ("gateway-a", "ziti-host", "nobody"):
             self.assertEqual(self.call(f"/token?gateway={name}")[0], 404)
+
+    def test_enrollment_command(self):
+        page = unescape(self.call("/")[1])
+        self.assertIn(f"curl -sf -u me '{self.url}/token?gateway=gateway-b'", page)
+        self.assertIn("docker compose restart gateway-b", page)
+        self.assertNotIn("docker compose restart gateway-a", page)
+        self.assertNotIn("JWT-B", page)
+        # it has to be copied: no refresh until the gateway is enrolled
+        self.assertNotIn('http-equiv="refresh"', page)
+        self.publish({"gateway-a": None, "gateway-b": None})
+        page = self.call("/")[1]
+        self.assertNotIn("docker compose", page)
+        self.assertIn('http-equiv="refresh"', page)
 
     def test_text_from_the_logs_is_escaped(self):
         self.quarantine("<script>1</script>")
