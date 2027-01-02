@@ -302,16 +302,10 @@ stored and applied by the loop in its next cycle, and refused if the level has
 changed since the page was read.
 
 - quarantine: the gateway goes back to suspect and gets its access back;
-- blocked: the TrustEngine creates a new identity and the page offers its
-  one-time enrollment token. With the token saved as `gateway-b.jwt`, take it to
-  the gateway in place of the old identity:
-
-```sh
-docker compose exec -T gateway-b sh -c \
-  'cat > /identities/gateway-b.jwt && rm /identities/gateway-b.json' < gateway-b.jwt
-docker compose restart gateway-b
-rm gateway-b.jwt
-```
+- blocked: the TrustEngine creates a new identity and, after a cycle or two, the
+  page shows the command that enrolls it, ready to copy. It takes the one-time
+  token to the gateway in place of the old identity, without saving it on the
+  host, and restarts the gateway.
 
 ### On archived runs
 

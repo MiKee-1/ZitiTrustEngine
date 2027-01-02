@@ -21,6 +21,7 @@ network.
 import base64
 import hmac
 import json
+import shlex
 import threading
 import time
 from contextlib import closing
@@ -43,6 +44,7 @@ th { background: #eee }
 .level0 { background: #d9f2d9 } .level1 { background: #fff2bf }
 .level2 { background: #ffd9b3 } .level3 { background: #f5b8b8 }
 .error { color: #a00 }
+pre { margin: .4em 0 0 }
 """
 
 
@@ -54,6 +56,7 @@ class AdminServer(ThreadingHTTPServer):
         self.state_path = state_path
         self.policy = policy
         self.mode = mode
+        self.user = user
         self.authorization = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
         # What is not in the state file. Replaced as a whole by the loop.
         self.live = {"cycle": None, "api_error": None, "gateways": {}}
@@ -144,21 +147,22 @@ class Handler(BaseHTTPRequestHandler):
 
 def page(server, store):
     live, levels = server.live, store.levels()
-    rows, forms = [], False
+    rows, still = [], False
     for name in sorted(set(live["gateways"]) | set(levels)):
         level, since, reason = levels.get(name, (0, None, "no decision so far"))
         way_out = ""
         if server.policy["levels"][level]["action"] != "none":
-            way_out, forms = restore_form(name, level), True
+            way_out, still = restore_form(name, level), True
         elif live["gateways"].get(name):
-            way_out = Html(f'to be enrolled: <a href="/token?gateway={quote(name)}">one-time token</a>')
+            way_out, still = enrollment(server, name), True
         rows.append((name, Level(level), when(since), reason, way_out))
 
     status = f"{escape(server.mode)} mode, last cycle {when(live['cycle']) or 'not yet'}"
     if live["api_error"]:
         status += f' <span class="error">Management API not available: {escape(live["api_error"])}</span>'
-    # Not while there is a form: a refresh would delete the note being written.
-    refresh = "" if forms else '<meta http-equiv="refresh" content="10">'
+    # Not while there is a note to write or a command to copy: a refresh would
+    # delete the note, or the selection.
+    refresh = "" if still else '<meta http-equiv="refresh" content="10">'
 
     def latest(columns, table, where=""):
         return store.db.execute(f"SELECT {columns} FROM {table} {where} ORDER BY id DESC LIMIT {ROWS}")
@@ -220,6 +224,21 @@ def restore_form(name, level):
         f'<input type="hidden" name="level" value="{level}">'
         f'<input name="note" required maxlength="{MAX_NOTE}" placeholder="what was checked">'
         " <button>Restore</button></form>")
+
+
+def enrollment(server, name):
+    """The token, and the command that takes it to the gateway: the TrustEngine
+    cannot, it has no access to the identity directories."""
+    host, port = server.server_address[:2]
+    url = shlex.quote(f"http://{host}:{port}/token?gateway={quote(name)}")
+    gateway = shlex.quote(name)
+    command = f"""curl -sf -u {shlex.quote(server.user)} {url} \\
+  | docker compose exec -T {gateway} sh -c 'cat > /tmp/token && test -s /tmp/token &&
+    mv /tmp/token /identities/$GATEWAY_ID.jwt && rm -f /identities/$GATEWAY_ID.json' \\
+  && docker compose restart {gateway}"""
+    return Html(f'to be enrolled with its <a href="/token?gateway={quote(name)}">one-time token</a>.'
+                " From the repository root (curl asks for the password of this page):"
+                f"<pre>{escape(command)}</pre>")
 
 
 def when(ts):
