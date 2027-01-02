@@ -135,6 +135,15 @@ if [[ "${ZITI_CTRL_NAME-}" == "" ]]; then export ZITI_CTRL_NAME="${ZITI_NETWORK}
 
 . "${ZITI_SCRIPTS}/ziti-cli-functions.sh"
 
+# Replaces the function of the same name in the file just included.
+# setupEnvironment calls it at every first start, and the original asks GitHub
+# for the latest release: one failed request and the controller exits. That
+# answer is only used to download the binaries, which the image already has,
+# so the version comes from the installed one and no Internet is needed.
+function getLatestZitiVersion {
+  ZITI_BINARIES_VERSION="$("${ZITI_BIN_DIR}/ziti" version)"
+}
+
 controller_cfg="${ZITI_HOME}/${ZITI_CTRL_NAME}.yaml"
 
 if [ ! -f "${controller_cfg}" ]; then
